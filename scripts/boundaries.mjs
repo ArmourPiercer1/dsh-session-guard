@@ -23,6 +23,70 @@ const peers = {
   service: new Set(['yaml']),
 }
 
+const packages = new Map(Object.entries({
+  policy: { uses: [] },
+  execution: { uses: ['policy'] },
+  'dsh-adapter': { uses: ['policy', 'execution'] },
+  'session-guard': { uses: ['policy', 'execution', 'dsh-adapter'] },
+}))
+const packageBuiltins = new Map(Object.entries({
+  policy: new Set(['node:crypto']),
+  execution: 'all',
+  'dsh-adapter': 'all',
+  'session-guard': 'all',
+}))
+const packagePeers = new Map(Object.entries({
+  policy: new Set(),
+  execution: new Set(),
+  'dsh-adapter': new Set(),
+  'session-guard': new Set(['yaml', '@deepseek-ai/dsh-home-paths']),
+}))
+
+export function packageViolations(file, text) {
+  const errors = []
+  const match = /^packages\/([^/]+)\/src\/(.+)$/.exec(file)
+  if (!match || !packages.has(match[1]) || !file.endsWith('.ts') || posix.normalize(file) !== file)
+    return [file + ': unknown package source']
+  const pkg = match[1], allowedPackages = packages.get(pkg).uses, peers = packagePeers.get(pkg), builtins = packageBuiltins.get(pkg)
+  const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
+  if (ast.parseDiagnostics.length) errors.push(file + ': invalid syntax')
+  const report = (node, reason) => {
+    const { line } = ast.getLineAndCharacterOfPosition(node.getStart(ast))
+    errors.push(file + ':' + (line + 1) + ': ' + reason)
+  }
+  function check(node, spec) {
+    if (!spec || !ts.isStringLiteral(spec)) return report(node, 'computed import')
+    const id = spec.text
+    if (/^\.\.?\//.test(id)) {
+      const target = posix.normalize(posix.join(posix.dirname(file), id))
+      if (target.startsWith(`packages/${pkg}/src/`) && target.endsWith('.ts') && !/[\\%?#]/.test(id)) return
+      report(node, 'disallowed relative dependency ' + id)
+      return
+    }
+    if (id.startsWith('node:') && isBuiltin(id) && (builtins === 'all' || builtins.has(id))) return
+    if (id.startsWith('@dsh-session-guard/')) {
+      const dependency = id.slice('@dsh-session-guard/'.length)
+      if (dependency === pkg || allowedPackages.includes(dependency)) return
+      report(node, 'disallowed package dependency ' + id)
+      return
+    }
+    if (peers.has(id)) return
+    report(node, 'disallowed dependency ' + id)
+  }
+  function visit(node) {
+    if (ts.isImportDeclaration(node) || (ts.isExportDeclaration(node) && node.moduleSpecifier))
+      check(node, node.moduleSpecifier)
+    if (ts.isImportTypeNode(node)) check(node, node.argument.literal)
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword)
+      check(node, node.arguments[0])
+    if (ts.isImportEqualsDeclaration(node) || (ts.isIdentifier(node) && node.text === 'require'))
+      report(node, 'use explicit ESM imports')
+    ts.forEachChild(node, visit)
+  }
+  visit(ast)
+  return errors
+}
+
 export function violations(file, text) {
   const errors = []
   const layer = file.split('/')[1]

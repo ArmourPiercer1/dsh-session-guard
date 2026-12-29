@@ -10,7 +10,7 @@
 
 ## 下一步
 
-依次读[体验](docs/product.md)、[架构](docs/architecture.md)和[计划](docs/plan.md)。P0 实验 A、B、C、D 已通过，见下文；A/B/C 已合入 main，D 在 PR #6。下一项按计划进入 P1 独立运行基线；P0 阶段不发布产品，P1 不提前发布。
+依次读[体验](docs/product.md)、[架构](docs/architecture.md)和[计划](docs/plan.md)。P0 实验 A、B、C、D 已通过，见下文；A/B/C/D 已合入 main。P1 独立运行基线已实现，在 PR #7。下一项按计划进入 P2 服务和审批；当前阶段不发布产品。
 
 每轮交接在此追加 PR、提交、验证命令、证据与未解决项。机器生成日志留在忽略目录。
 
@@ -49,3 +49,10 @@
 - 验证命令：`npm run p0:team`、`npm run p0:d`（**39 项通过**；Team 包缓存后在仅 loopback 的 `unshare -rn` 重跑通过）、`npm test`（5 项）、A/B/C 重跑（102/95/44 通过）。CI 需要 `pnpm` 完成 Team profile 安装，工作流已装 pnpm 11.28.5。
 - 实测要点：profile 只装 `dsh-agent-team@0.4.0`；非空 `teamHardEnvelope.rules` 蓝图被 Team 以 `TEAM_POLICY_UNAVAILABLE` 拒绝，同蓝图空规则可预览，取消后正常建团；原生 Team 建团/加 Researcher/Leader `team_delegate`/成员 progress+send_message+`team_finish`/Leader `team_collect` 得到 `P0 finished`；成员越界 `read` 返回 `managed read refused`；Team Leader/Member 的宿主 permission 都是 workspace-write、无 Full access；角色/实际模型工具无 bash/write/plugin/cordis/subagent 等；Team 事件有 assign/finish 和 message.delivered。
 - 未决：Team v0.4.0 是独立产品，D 不是新 Guard 已接管 Team（P5）；未构造/导入 Team v0.3.6 旧库或旧 Guard 强化团队数据；未覆盖 Team 蓝图审批通道、外部工具/网络、多成员并发、Operator 实例和重启恢复；Team 自己的执行层不是 Guard 执行后端。
+
+## 2026-12-30　P1 独立运行基线
+
+- [PR #7](https://github.com/ArmourPiercer1/dsh-session-guard/pull/7)，分支 `p1/independent-baseline`，提交 c9e4f16。从 Team v0.4.0 固定提交 `67957acd751c8b33e0b2863cdf277aed9ffc1b24` 移植 policy、execution、dsh-adapter、session-guard 及 C launcher；包作用域改为 `@dsh-session-guard/*`，移除 Team 产品/角色/Team 工具/技能/外部工具/提问分支；Team 原仓库未改，没有运行时代码从 Team 目录导入。
+- 验证命令：`npm ci --ignore-scripts`、`npm run typecheck`（37 个源文件严格通过）、`npm run build`（通过；tarball SHA-256 `0939f1a3…`，静态 helper SHA-256 `9c748cfd…`）、`npm run p1:unit`（配置保护/信任/backend 3 组通过）、`npm run p1:ordinary`（**21 项通过**）、`npm test`。P1 的 CI job 通过；P0 job 仍同 PR 重跑。详见[P1 独立运行基线](docs/p1/independent-baseline.md)。
+- 普通会话回归：真实构建的 Guard tarball 安装到隔离 Web profile，真实 Firefox 选择“受限会话”（`dsh-guard-v040`），确认 `.dsh-guard/policy.yaml` 信任预览；模型工具集只有 `bash/grep/read`，允许 read 成功，workspace 未允许文件与策略文件 read 被 Guard 拒绝，bash 读未允许文件被沙箱拒绝（`No such file or directory`），未配置 write/edit/web 等工具不出现；宿主 permission 为 workspace-write，无 Full access。证据不含 launch token。
+- 未决：P1 版本 `0.0.0-p1`，不发布标签/附件；现有可安装版本仍是 Team 仓库 v0.4.0 的 Guard 包。P2 审批状态机/服务协议、P3 Officer、P4 完整 Web 配置面板、P5 Team 消费者和 P6 独立发布尚未实现。`packages/session-guard` 暂不入根 workspaces，避免开发树中插件管理器解析到未构建本地符号链接；真实安装测试用构建 tarball。

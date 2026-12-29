@@ -34,14 +34,14 @@ export type GuardActivation = Readonly<{
   current(): boolean
   inspect(): Readonly<{ trusted: boolean; revision: number }>
   details(): Readonly<{ trustRevision: number; preview: string; digest: string }>
-  validatePolicy(content: string): Readonly<{ preview: string; digest: string; configDigest: string; revision: number }>
+  validatePolicy(content: string): Readonly<{ preview: string; previewDigest: string; configDigest: string; revision: number }>
   ready(): Promise<void>
 }>
 export type GuardHostActivation = ManagedRegistration & ReviewPort & Readonly<{
   close(): Promise<void>
   inspect(sessionId: string): Readonly<{ trusted: boolean; revision: number }>
   details(sessionId: string): Readonly<{ trustRevision: number; preview: string; digest: string }>
-  validatePolicy(sessionId: string, content: string): Readonly<{ preview: string; digest: string; configDigest: string; revision: number }>
+  validatePolicy(sessionId: string, content: string): Readonly<{ preview: string; previewDigest: string; configDigest: string; revision: number }>
 }>
 
 type WebName = 'web_search' | 'web_fetch'
@@ -305,7 +305,7 @@ function makeEntry(
       throw error
     }
   }
-  const validatePolicy = (content: string): Readonly<{ preview: string; digest: string; configDigest: string; revision: number }> => {
+  const validatePolicy = (content: string): Readonly<{ preview: string; previewDigest: string; configDigest: string; revision: number }> => {
     const workspace = workspacePath(host, agent, deps)
     assertSafeWorkspaceHome(workspace, deps.home)
     if (!presetMatches(host, agent, registration.id)) throw new Error('guard preset is not composed for this session')
@@ -316,7 +316,7 @@ function makeEntry(
     const config = readConfigCandidate(context, configuredCapabilities(deps), content)
     assertSupported(config, deps.programs)
     const preview = previewConfig(config, (deps.sandbox ?? sandboxAvailability)())
-    return Object.freeze({ preview: preview.text, digest: preview.digest, configDigest: config.digest, revision })
+    return Object.freeze({ preview: preview.text, previewDigest: preview.digest, configDigest: config.digest, revision })
   }
   const inspect = (): Readonly<{ trusted: boolean; revision: number }> => {
     let revision = observed?.revision ?? 1

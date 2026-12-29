@@ -45,6 +45,7 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
   const fresh = (): Fresh => {
     const config: GuardConfig | undefined = read()
     if (!config?.context?.subject || config.context.subject.product !== "guard") throw new Error("guard trust requires a guard session")
+    if (config.sourceId.startsWith('pending:')) throw new Error('candidate policy source cannot be trusted')
     const { context } = config, subject = context.subject
     const preview = previewConfig(config, sandbox?.())
     const binding: Binding = Object.freeze({

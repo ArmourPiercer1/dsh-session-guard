@@ -25,14 +25,14 @@ F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误�
 ## P4b 候选预检基础（进行中）
 
 - `readConfigCandidate(context, registry, text)` 是纯候选解析器：校验工作区、策略语法与可表示性，计算候选内容 SHA-256，使用 `pending:<digest>` 虚拟 sourceId，不写盘、不进入 trust store；即使 `.dsh-guard/policy.yaml` 不存在也可校验候选（工作区必须真实存在）。
-- `GuardActivation.validatePolicy(content)` / `GuardHostActivation.validatePolicy(sessionId, content)` 与 owner 路由 `POST /dsh-session-guard/policy-candidate`（字段 `id,content,expectedDigest`）返回候选生效权限预览、预览摘要、配置摘要、策略 revision 和一次性 challenge。该路由仍只允许 owner page、同源；不写入、不确认 trust。
-- 已在 `tests/p1/guard/config.test.ts` 增加候选解析测试，在 `tests/p1/ordinary.mjs` 增加真实宿主候选有效/无效两项断言（P1 ordinary 当前 **28 项**）。
-- 尚未完成写入：`expectedDigest` 仍由调用方传入，尚未对当前文件做 CAS、没有一次性 challenge 校验的 save route、没有 UI 编辑器/差异展示。下一次 P4b 增量先完成 policy read/CAS save/确认后写入和对应 Firefox 测试，再接编辑面板和右侧栏。
+- `GuardActivation.validatePolicy(content)` / `GuardHostActivation.validatePolicy(sessionId, content)` 与 owner 路由 `POST /dsh-session-guard/policy-candidate` **只接收字段 `id,content`**，返回候选生效权限预览、`previewDigest`（包含虚拟 sourceId，不能作写入 CAS）、`configDigest`（候选内容 SHA-256，可供后续保存校验）、策略 revision。该路由仍只允许 owner page、同源；**不接收 `expectedDigest`，不生成或存储一次性 challenge，不写盘、不确认 trust**。`validatePolicy` 经 `GuardHostActivation.validatePolicy` 的 `ensure()` 可能创建/回收 activation 条目，因此不是零副作用的查询；`readConfigCandidate` 本身是纯解析。
+- 已在 `tests/p1/guard/config.test.ts` 增加候选解析/不同规则/候选不得进入 trust 的断言，在 `tests/p1/ordinary.mjs` 增加真实宿主候选有效、无效、不同规则、不写盘和未绑定 403 断言（P1 ordinary 当前 **31 项**）。候选路由的 bwrap 不可用使用独立 `PreviewAvailabilityError` 映射为 `unavailable`，不再误报为策略无效。
+- 尚未完成写入：没有 `expectedDigest`/CAS、没有一次性 challenge 存储或 save route、没有 policy read/写入、没有 UI 编辑器/差异展示，候选也不检查 `.dsh-guard`/`policy.yaml` 的符号链接/硬链接。下一次 P4b 增量先完成 policy read、source 形状检查、内容 CAS、challenge 校验、确认后写入和对应 Firefox 测试，再接编辑面板和右侧栏。`previewDigest` 不可作为写入 CAS；保存必须使用 `configDigest`/真实文件 digest。`createGuardTrust` 的 `fresh()` 已拒绝 `sourceId` 以 `pending:` 开头的候选配置，避免候选进入 trust store。
 
 ## 审查指出的 P4 High 设计前置项（尚未实现）
 
 1. 信任作用域：当前 `(user, root, preset)` 全局行使同工作区新会话可自动继承确认。P4 需要明确“仅本会话”与“保存到工作区”的信任/生效边界，避免其他会话未经确认扩权；最小方案是 per-activation 内存会话记录 + workspace 持久行 + 显式 scope，如需持久会话/审计则升级 trust schema 与迁移。
-2. 候选预检/写入：preview digest 绑定 sourceId（inode/ctime），写入后必变，不能拿旧 challenge 做“写入即确认”；需要纯候选校验器、内容 CAS 与一次性 token、符号链接安全写、明确确认/写入顺序的测试。当前路由只有只读 details，没有写入 API。
+2. 候选预检/写入：P4b 已有纯候选解析/预览，但写入仍未实现；preview digest 绑定 sourceId（inode/ctime），写入后必变，不能拿旧 challenge 做“写入即确认”。仍需候选 source 形状检查、内容 CAS、一次性 token、符号链接安全写、明确确认/写入顺序的测试。当前没有写入 API。
 3. ask→Officer 接线：P2 的 ApprovalBroker 仍是 createReader 局部对象，宿主 approval 通道不携带稳定 ask 元数据；需要 AskCenter/adapter 接线和稳定 envelope（askId/parent/workspace/policyRevision/trustRevision/actor），并在用户预配置后才允许 Officer 的 allow-once。人类审批仍保留宿主的 Approval 卡片。
 
 ## 尚未完成

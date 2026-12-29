@@ -1,5 +1,6 @@
 import type { Registration } from '@dsh-session-guard/dsh-adapter'
 import type { Challenge } from './trust.ts'
+import { PreviewAvailabilityError } from './preview.ts'
 
 export type ReviewPort = Pick<Registration, 'id' | 'owns' | 'ready'> & Readonly<{
   begin(sessionId: string): Challenge | undefined
@@ -7,7 +8,7 @@ export type ReviewPort = Pick<Registration, 'id' | 'owns' | 'ready'> & Readonly<
   cancel(sessionId: string): void
   reload(sessionId: string): Challenge | undefined
   details(sessionId: string): Readonly<{ trustRevision: number; preview: string; digest: string }>
-  validatePolicy(sessionId: string, content: string): Readonly<{ preview: string; digest: string; configDigest: string; revision: number }>
+  validatePolicy(sessionId: string, content: string): Readonly<{ preview: string; previewDigest: string; configDigest: string; revision: number }>
 }>
 
 type GuardRoutePeer = { principal?: { kind?: string }; interactions?: string; signal?: { aborted?: boolean } }
@@ -242,8 +243,11 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort):
         if (typeof content !== 'string' || content.length === 0) return send(res, 200, { id, outcome: 'invalid', reason: 'provide a nonempty policy candidate' })
         try {
           const candidate = activation.validatePolicy(id, content)
-          return send(res, 200, { id, outcome: 'candidate', preview: candidate.preview, digest: candidate.digest, configDigest: candidate.configDigest, revision: candidate.revision })
-        } catch (error) { return send(res, 200, { id, outcome: 'invalid', reason: message(error) }) }
+          return send(res, 200, { id, outcome: 'candidate', preview: candidate.preview, previewDigest: candidate.previewDigest, configDigest: candidate.configDigest, revision: candidate.revision })
+        } catch (error) {
+          if (error instanceof PreviewAvailabilityError) return send(res, 200, { id, outcome: 'unavailable', reason: message(error) })
+          return send(res, 200, { id, outcome: 'invalid', reason: message(error) })
+        }
       }, { keys: 'id,content', maxBytes: 16_384 })
       route('/dsh-session-guard/commit', 'commit', true, (form, id, peer, res) => {
         const live = binding(id)

@@ -194,6 +194,7 @@ tools:
     return response.status
   }, 'session-unknown')
   check('p1-details-rejects-unbound-session', unbound === 403, `status=${unbound}`)
+  const policyBeforeCandidate = readFileSync(policyFile, 'utf8')
   const candidate = await page.evaluate(async ({ id, content }) => {
     const response = await fetch('/dsh-session-guard/policy-candidate', {
       method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -210,6 +211,23 @@ tools:
     return { status: response.status, body: await response.json() }
   }, details?.id)
   check('p1-policy-candidate-invalid', invalidCandidate.status === 200 && invalidCandidate.body?.outcome === 'invalid' && /field policy/.test(invalidCandidate.body?.reason ?? ''), JSON.stringify(invalidCandidate))
+  const changedCandidate = await page.evaluate(async ({ id, content }) => {
+    const response = await fetch('/dsh-session-guard/policy-candidate', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id, content }).toString(),
+    })
+    return { status: response.status, body: await response.json() }
+  }, { id: details?.id, content: 'version: 1\ntools: {}\n' })
+  check('p1-policy-candidate-changed', changedCandidate.status === 200 && changedCandidate.body?.outcome === 'candidate' && changedCandidate.body?.preview?.includes('已选工具：无'), JSON.stringify(changedCandidate))
+  check('p1-policy-candidate-does-not-write', readFileSync(policyFile, 'utf8') === policyBeforeCandidate, 'candidate preview left policy.yaml untouched')
+  const unboundCandidate = await page.evaluate(async id => {
+    const response = await fetch('/dsh-session-guard/policy-candidate', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id, content: 'version: 1\ntools: {}\n' }).toString(),
+    })
+    return response.status
+  }, 'session-unknown')
+  check('p1-policy-candidate-rejects-unbound-session', unboundCandidate === 403, `status=${unboundCandidate}`)
 
   await sendPrompt('P1-GUARD-READ')
   await page.getByText('P1 guard done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })

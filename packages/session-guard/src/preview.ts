@@ -7,6 +7,7 @@ type GuardTool = Snapshot['tools'][number]
 type RegionKey = readonly [string, readonly string[]]
 type Resolved = Readonly<{ name: string; tool: GuardTool; read: readonly RegionKey[]; write: readonly RegionKey[]; askRead: readonly string[]; askWrite: readonly string[]; execute: Verdict | null; web: Verdict | null }>
 export type SandboxAvailability = Readonly<{ bwrap: boolean; unshare: boolean }>
+export class PreviewAvailabilityError extends Error {}
 const cmp = (left: string, right: string): number => left < right ? -1 : left > right ? 1 : 0
 function regions(list: readonly Region[]): readonly RegionKey[] {
   return list.map(item => [item.root, [...new Set(item.except)].toSorted()] as const)
@@ -50,7 +51,7 @@ function assertAvailable(config: GuardConfig, availability: SandboxAvailability)
   // bwrap.ts exactly; PATH lookup would accept a different executable than
   // the one the launch plan verifies.
   if (!availability.bwrap) {
-    throw new Error(`field policy.tools.${launchTools[0]}: managed process tools (${launchTools.join(', ')}) require an available bwrap executable (/usr/bin/bwrap); install bwrap or remove the process tools`)
+    throw new PreviewAvailabilityError(`field policy.tools.${launchTools[0]}: managed process tools (${launchTools.join(', ')}) require an available bwrap executable (/usr/bin/bwrap); install bwrap or remove the process tools`)
   }
 }
 

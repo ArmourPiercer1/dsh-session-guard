@@ -29,6 +29,18 @@ F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误�
 - 已在 `tests/p1/guard/config.test.ts` 增加候选解析/不同规则/候选不得进入 trust 的断言，在 `tests/p1/ordinary.mjs` 增加真实宿主候选有效、无效、不同规则、不写盘和未绑定 403 断言（P1 ordinary 当前 **31 项**）。候选路由的 bwrap 不可用使用独立 `PreviewAvailabilityError` 映射为 `unavailable`，不再误报为策略无效。
 - 尚未完成写入：没有 `expectedDigest`/CAS、没有一次性 challenge 存储或 save route、没有 policy read/写入、没有 UI 编辑器/差异展示，候选也不检查 `.dsh-guard`/`policy.yaml` 的符号链接/硬链接。下一次 P4b 增量先完成 policy read、source 形状检查、内容 CAS、challenge 校验、确认后写入和对应 Firefox 测试，再接编辑面板和右侧栏。`previewDigest` 不可作为写入 CAS；保存必须使用 `configDigest`/真实文件 digest。`createGuardTrust` 的 `fresh()` 已拒绝 `sourceId` 以 `pending:` 开头的候选配置，避免候选进入 trust store。
 
+### P4b 候选预检独立审查
+
+`.artifacts/research/review-p4b.md`（worktree 与主仓副本）结论：残余 Blocker 0，候选预检增量可保留并继续 P4b。已修/记录：
+
+- H1：文档/PR 原先误称路由接收 `expectedDigest`、生成一次性 challenge；已改为实际的 `id,content`、无 CAS/challenge、无写入。
+- H2：候选 `previewDigest` 含虚拟 sourceId，不能作写入 CAS；返回字段已明确 `previewDigest` 与内容 `configDigest`，后续保存必须用 `configDigest`/真实文件 digest。
+- H3：`createGuardTrust` 拒绝 `sourceId: pending:*`，加测试防止候选配置进入 trust store。
+- M1：bwrap 不可用以 `PreviewAvailabilityError` 映射为 `unavailable`，不误报策略无效。
+- M3：候选测试增加不同规则、不写盘、未信任/未绑定路由、候选不得信任等断言；P1 ordinary 31 项。
+- M4：文档明确 `validatePolicy` 经 `ensure()` 可能创建/回收 activation 条目，不是零副作用查询。
+- M2（source 形状/符号链接）与真正写入/CAS/challenge/UI/trust scope/ask→Officer 留待下一增量；保存实现前必须先补。
+
 ## 审查指出的 P4 High 设计前置项（尚未实现）
 
 1. 信任作用域：当前 `(user, root, preset)` 全局行使同工作区新会话可自动继承确认。P4 需要明确“仅本会话”与“保存到工作区”的信任/生效边界，避免其他会话未经确认扩权；最小方案是 per-activation 内存会话记录 + workspace 持久行 + 显式 scope，如需持久会话/审计则升级 trust schema 与迁移。

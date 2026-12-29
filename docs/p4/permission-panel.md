@@ -29,11 +29,15 @@ F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误�
 - Owner 路由：
   - `POST /dsh-session-guard/policy` 读取当前策略文件（`exists/content/digest`）；不可读/source 形状错误返回 `unavailable`。
   - `POST /dsh-session-guard/policy-candidate` 只接收 `id,content,expectedDigest`；读取并校验当前文件版本后，若与 `expectedDigest`（缺失文件用空串）不符返回 `stale`；否则通过 `validatePolicy` 生成候选权限预览，返回 `preview`、`previewDigest`、内容 `configDigest`、policy revision、`current` 和一次性 `challenge`/`expires`。challenge 绑定 owner peer、页面、session/workspace 和当前版本；不写盘、不确认 trust。
-  - `POST /dsh-session-guard/policy-save` 只接收 `id,challenge`，校验 challenge 绑定和过期后，先用 `writePolicyDocument` C API 校验当前版本再写入；成功后返回 `saved`，并取消旧 trust pending/当前绑定，**不自动信任**；版本冲突返回 `stale`，token 失效/重放返回 `invalid`。UI 必须在保存后重新走 preview/commit 确认。
+  - `POST /dsh-session-guard/policy-save` 只接收 `id,challenge`，要求隐藏 iframe navigation（`sec-fetch-user`/iframe/navigate）而非普通 fetch；校验 challenge 绑定和过期后，先用 `writePolicyDocument` CAS 校验当前版本再写入；成功后返回 `saved`，调用 workspace invalidation 检查同 root 其他会话并取消旧 trust pending/当前绑定，**不自动信任**；版本冲突返回 `stale`，token 失效/重放返回 `invalid`。UI 必须在保存后重新走 preview/commit 确认。
 - `validatePolicy` 经 `ensure()` 可能创建/回收 activation 条目，不是零副作用；`readConfigCandidate` 纯解析。`previewDigest` 包含虚拟 sourceId，不用作写入 CAS；保存使用内容 `configDigest`/真实文件 digest。`createGuardTrust` 的 `fresh()` 拒绝 `sourceId: pending:*`。
 - bwrap 不可用映射为 `unavailable`，不误报为策略无效。
-- 测试：`tests/p1/guard/config.test.ts` 覆盖候选规则变化、缺失文件、候选不得进入 trust、policy 读写/冲突/初始创建；`tests/p1/ordinary.mjs` 覆盖 policy read、候选有效/无效/不同规则/不写盘/未绑定/过期版本、CAS save 冲突、成功写入、一次性 token 重放和 source symlink 拒绝。P1 ordinary 当前 **37 项**通过。
-- 独立审查 `.artifacts/research/review-p4b.md`（针对候选预检基础）结论残余 Blocker 0；H1 已纠正（随后 candidate 增加 `expectedDigest`/challenge 和 save 路由），H2/H3 已设门禁，M1/M2/M3/M4 已修/记录。新增的 policy read/save 尚未经过独立审查。
+- 测试：`tests/p1/guard/config.test.ts` 覆盖候选规则变化、缺失文件、候选不得进入 trust、policy 读写/冲突/初始创建；`tests/p1/ordinary.mjs` 覆盖 policy read、候选有效/无效/不同规则/不写盘/未绑定/过期版本、CAS save 冲突、成功写入、一次性 token 重放、普通 fetch 保存被 403、隐藏 iframe/用户手势保存和 source symlink 拒绝。P1 ordinary 当前 **38 项**通过。同 root 第二个会话的自动撤权真实宿主回归尚未补。
+- 独立审查 `.artifacts/research/review-p4b.md`（候选基础）残余 Blocker 0；新增 save 的审查 `.artifacts/research/review-p4b-save.md` 结论残余 Blocker 0但列出 NH1/NH2/NH3：
+  - NH1 已修：save 改为 navigation/隐藏 iframe 手势，P1 加普通 fetch 403 和 iframe 成功保存断言；
+  - NH2 代码已修：save 成功后调用端内 workspace invalidation，真实双会话回归仍待补；
+  - NH3 未解决：trust store 仍按 `(user, root, preset)` 全局，工作区保存/确认后的新会话会继承新配置；当前实现和文档不得宣称已满足“其他会话未经确认不自动扩权”，也不实现本会话作用域。
+  - 其他审查项：CAS 写路径仍为同步 CAS+rename，无跨进程锁/目录 fd 相对写，属于后续硬化；save 写失败/写后读回失败仍 cancel 并报告 unavailable；token ticket 的 digest 未使用；无目录 fsync；这些留待 UI 前/后继续处理。新增 save 已做独立审查但修复尚未复审。
 
 ## 审查指出的 P4 High 设计前置项（尚未实现）
 
@@ -48,7 +52,7 @@ F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误�
 - 会话级 vs 工作区级的持久修改区分、保存的预期 revision/版本冲突、失败重确认与重启后的行为。
 - P2 ask 到 Officer 的用户路由、进度、证据/不确定性展示、真实接管按钮；`guardOfficer` 服务已由 P3 合入但尚未接入普通会话审批。
 - 新增 policy read/save/CAS 的独立审查；当前未完成 P4。
-- 完整 P4 真实 Firefox 回归与独立审查/CI；当前只做 P3 合入与 P4 首增量的开口，不能视为 P4 完成。
+- 完整 P4 真实 Firefox 回归与独立审查/CI；当前只做 P3 合入与 P4 首增量的开口，不能视为 P4 完成。信任作用域/本会话保存和 ask→Officer 未实现，不能宣称满足产品完整承诺。
 
 ## 既有事实与接口
 

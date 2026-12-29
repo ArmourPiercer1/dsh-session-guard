@@ -42,6 +42,7 @@ export type GuardHostActivation = ManagedRegistration & ReviewPort & Readonly<{
   inspect(sessionId: string): Readonly<{ trusted: boolean; revision: number }>
   details(sessionId: string): Readonly<{ trustRevision: number; preview: string; digest: string }>
   validatePolicy(sessionId: string, content: string): Readonly<{ preview: string; previewDigest: string; configDigest: string; revision: number }>
+  invalidateWorkspace(sessionId: string): void
 }>
 
 type WebName = 'web_search' | 'web_fetch'
@@ -443,6 +444,15 @@ export async function activateGuard(host: Host, deps: GuardActivationDeps, exist
     inspect(sessionId: string) { requireOpen(); return ensure(sessionId).inspect() },
     details(sessionId: string) { requireOpen(); return ensure(sessionId).details() },
     validatePolicy(sessionId: string, content: string) { requireOpen(); return ensure(sessionId).validatePolicy(content) },
+    invalidateWorkspace(sessionId: string) {
+      requireOpen()
+      const selected = ensure(sessionId)
+      const root = entries.get(sessionId)?.agent.session.header.cwd
+      for (const { activation, agent } of entries.values()) {
+        if (activation === selected || agent.session.header.cwd !== root) continue
+        try { activation.current() } catch {}
+      }
+    },
     close,
   })
 }

@@ -11,6 +11,7 @@ export type ReviewPort = Pick<Registration, 'id' | 'owns' | 'ready'> & Readonly<
   reload(sessionId: string): Challenge | undefined
   details(sessionId: string): Readonly<{ trustRevision: number; preview: string; digest: string }>
   validatePolicy(sessionId: string, content: string): Readonly<{ preview: string; previewDigest: string; configDigest: string; revision: number }>
+  invalidateWorkspace(sessionId: string): void
 }>
 
 type GuardRoutePeer = { principal?: { kind?: string }; interactions?: string; signal?: { aborted?: boolean } }
@@ -271,7 +272,7 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort):
           return send(res, 200, { id, outcome: 'invalid', reason: message(error) })
         }
       }, { keys: 'id,content,expectedDigest', maxBytes: 16_384 })
-      route('/dsh-session-guard/policy-save', 'policy-save', false, (form, id, peer, res) => {
+      route('/dsh-session-guard/policy-save', 'policy-save', true, (form, id, peer, res) => {
         const live = binding(id)
         if (!live) { forget(id); return send(res, 403, { id, outcome: 'unavailable' }) }
         const token = form.get('challenge'), ticket = policyPending.get(id)
@@ -283,9 +284,11 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort):
         policyPending.delete(id)
         try {
           const document = writePolicyDocument(live.root, ticket.expected, ticket.content)
+          try { activation.invalidateWorkspace(id) } catch {}
           pending.delete(id); cancel(id)
           return send(res, 200, { id, outcome: 'saved', exists: document.exists, digest: document.digest })
         } catch (error) {
+          try { activation.invalidateWorkspace(id) } catch {}
           pending.delete(id); cancel(id)
           if (error instanceof PolicyConflict) {
             let current = { exists: false, digest: '' }

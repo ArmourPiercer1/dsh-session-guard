@@ -158,6 +158,42 @@ tools:
     await composer.fill(text)
     await page.getByRole('button', { name: /Send message/i }).first().click()
   }
+  const savePolicy = async ({ id, challenge }) => {
+    const token = Math.random().toString(36).slice(2)
+    const frameName = 'p4-save-' + token
+    await page.evaluate(({ id, challenge, frameName, token }) => {
+      const old = document.getElementById('p4-save-button-' + token)
+      if (old) old.remove()
+      const frame = document.createElement('iframe')
+      frame.name = frameName; frame.id = 'p4-save-frame-' + token; frame.hidden = true; frame.tabIndex = -1
+      document.body.append(frame)
+      const form = document.createElement('form')
+      form.method = 'POST'; form.target = frameName; form.action = '/dsh-session-guard/policy-save'; form.hidden = true
+      for (const [name, value] of Object.entries({ id, challenge })) {
+        const input = document.createElement('input'); input.type = 'hidden'; input.name = name; input.value = value; form.append(input)
+      }
+      const button = document.createElement('button')
+      button.type = 'button'; button.id = 'p4-save-button-' + token; button.textContent = 'P4 Save policy'
+      button.addEventListener('click', () => form.submit())
+      document.body.append(form, button)
+    }, { id, challenge, frameName, token })
+    await page.getByRole('button', { name: 'P4 Save policy', exact: true }).first().click()
+    await page.waitForFunction(name => {
+      const frame = [...document.querySelectorAll('iframe')].find(item => item.name === name)
+      try { return (frame?.contentDocument?.body?.textContent ?? '').trim().length > 0 } catch { return false }
+    }, frameName, { timeout: 15_000 })
+    const parsed = await page.evaluate(name => {
+      const frame = [...document.querySelectorAll('iframe')].find(item => item.name === name)
+      const text = (frame?.contentDocument?.body?.textContent ?? '').trim()
+      const button = document.getElementById('p4-save-button-' + name.slice('p4-save-'.length))
+      if (button && button.parentElement) button.remove()
+      const form = frame?.previousElementSibling
+      try { if (form && form.tagName === 'FORM') form.remove() } catch {}
+      frame?.remove()
+      try { return JSON.parse(text) } catch { return { error: 'unparsed-save-response', text: text.slice(0, 500) } }
+    }, frameName)
+    return parsed
+  }
   await sendPrompt('P1-GUARD-HELLO')
   const review = page.getByRole('button', { name: /Review permissions|查看权限/i })
   await review.first().waitFor({ state: 'visible', timeout: 15_000 })
@@ -277,14 +313,16 @@ tools:
 
   const concurrentPolicy = policyBeforeCandidate + '# external concurrent edit\n'
   writeFileSync(policyFile, concurrentPolicy)
-  const staleSave = await page.evaluate(async ({ id, challenge }) => {
+  const noGestureSave = await page.evaluate(async ({ id, challenge }) => {
     const response = await fetch('/dsh-session-guard/policy-save', {
       method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ id, challenge }).toString(),
     })
-    return { status: response.status, body: await response.json() }
+    return response.status
   }, { id: details?.id, challenge: changedCandidate.body?.challenge })
-  check('p1-policy-save-stale', staleSave.status === 200 && staleSave.body?.outcome === 'stale' && readFileSync(policyFile, 'utf8') === concurrentPolicy, JSON.stringify(staleSave))
+  check('p1-policy-save-requires-navigation', noGestureSave === 403, `status=${noGestureSave}`)
+  const staleSave = await savePolicy({ id: details?.id, challenge: changedCandidate.body?.challenge })
+  check('p1-policy-save-stale', staleSave?.outcome === 'stale' && readFileSync(policyFile, 'utf8') === concurrentPolicy, JSON.stringify(staleSave))
   writeFileSync(policyFile, policyBeforeCandidate)
   const saveCandidate = await page.evaluate(async ({ id, content, expectedDigest }) => {
     const response = await fetch('/dsh-session-guard/policy-candidate', {
@@ -293,23 +331,11 @@ tools:
     })
     return { status: response.status, body: await response.json() }
   }, { id: details?.id, content: 'version: 1\ntools: {}\n', expectedDigest: hash(policyFile) })
-  const saved = await page.evaluate(async ({ id, challenge }) => {
-    const response = await fetch('/dsh-session-guard/policy-save', {
-      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ id, challenge }).toString(),
-    })
-    return { status: response.status, body: await response.json() }
-  }, { id: details?.id, challenge: saveCandidate.body?.challenge })
   const savedPolicy = 'version: 1\ntools: {}\n'
-  check('p1-policy-save-cas', saved.status === 200 && saved.body?.outcome === 'saved' && saved.body?.digest === hash(policyFile) && readFileSync(policyFile, 'utf8') === savedPolicy, JSON.stringify(saved))
-  const replay = await page.evaluate(async ({ id, challenge }) => {
-    const response = await fetch('/dsh-session-guard/policy-save', {
-      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ id, challenge }).toString(),
-    })
-    return { status: response.status, body: await response.json() }
-  }, { id: details?.id, challenge: saveCandidate.body?.challenge })
-  check('p1-policy-save-one-time', replay.status === 200 && replay.body?.outcome === 'invalid', JSON.stringify(replay))
+  const saved = await savePolicy({ id: details?.id, challenge: saveCandidate.body?.challenge })
+  check('p1-policy-save-cas', saved?.outcome === 'saved' && saved?.digest === hash(policyFile) && readFileSync(policyFile, 'utf8') === savedPolicy, JSON.stringify(saved))
+  const replay = await savePolicy({ id: details?.id, challenge: saveCandidate.body?.challenge })
+  check('p1-policy-save-one-time', replay?.outcome === 'invalid', JSON.stringify(replay))
   await page.screenshot({ path: join(EVIDENCE, 'ui.png'), fullPage: true })
   renameSync(join(workspace, '.dsh-guard'), join(workspace, '.guard-data-p4'))
   symlinkSync(join(workspace, '.guard-data-p4'), join(workspace, '.dsh-guard'), 'dir')

@@ -21,3 +21,6 @@ P1 构建源树用 `npm run typecheck`、`npm run build`；P1 普通会话回归
 - [P0 实验 C：人类入口、侧栏面板与审批轨迹](docs/p0/experiment-c.md)
 - [P0 实验 D：不装 Guard 的原生 Team](docs/p0/experiment-d.md)
 - [P1 独立运行基线](docs/p1/independent-baseline.md)
+- [P2 审批与服务](docs/p2/approvals-and-service.md)
+- [P3 只读 Officer](docs/p3/officer.md)
+- [P4 权限面板（进行中）](docs/p4/permission-panel.md)

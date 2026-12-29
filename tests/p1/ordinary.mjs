@@ -168,6 +168,32 @@ tools:
   await confirm.first().click()
   await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
   check('p1-policy-trusted', true, 'Guard confirmed the real policy preview')
+  const effective = page.getByText(/当前生效权限|Effective permissions/i).first()
+  await effective.waitFor({ state: 'visible', timeout: 10_000 })
+  check('p1-effective-permissions-visible', await effective.isVisible(), 'Guard panel shows trusted effective permissions')
+  let detailsBody
+  const detailsDeadline = Date.now() + 10_000
+  while (Date.now() < detailsDeadline) {
+    const found = guardResponses.find(entry => entry.body.includes('"outcome":"details"'))
+    if (found !== undefined) { detailsBody = found; break }
+    await wait(100)
+  }
+  let details
+  try { details = JSON.parse(detailsBody.body) } catch {}
+  check('p1-details-api-effective', details?.trustRevision === 1 && /已选工具：bash、grep、read/.test(details?.preview ?? ''), JSON.stringify(detailsBody))
+  const revision = page.getByText(new RegExp(`受信任修订 ${details?.trustRevision ?? 1}|Trusted revision ${details?.trustRevision ?? 1}`, 'i')).first()
+  await revision.waitFor({ state: 'visible', timeout: 10_000 })
+  check('p1-effective-revision-visible', await revision.isVisible(), 'Guard panel shows the trusted config revision')
+  const origin = new URL(web.launchUrl).origin
+  const noCookie = await fetch(origin + '/dsh-session-guard/details', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'id=' + encodeURIComponent('session-unknown'),
+  })
+  check('p1-details-requires-owner', noCookie.status === 401, `status=${noCookie.status}`)
+  const unbound = await page.evaluate(async id => {
+    const response = await fetch('/dsh-session-guard/details', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'id=' + encodeURIComponent(id) })
+    return response.status
+  }, 'session-unknown')
+  check('p1-details-rejects-unbound-session', unbound === 403, `status=${unbound}`)
 
   await sendPrompt('P1-GUARD-READ')
   await page.getByText('P1 guard done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })

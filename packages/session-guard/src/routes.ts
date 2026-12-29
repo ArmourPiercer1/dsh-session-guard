@@ -6,6 +6,7 @@ export type ReviewPort = Pick<Registration, 'id' | 'owns' | 'ready'> & Readonly<
   accept(sessionId: string, challenge: Challenge): void
   cancel(sessionId: string): void
   reload(sessionId: string): Challenge | undefined
+  details(sessionId: string): Readonly<{ trustRevision: number; preview: string; digest: string }>
 }>
 
 type GuardRoutePeer = { principal?: { kind?: string }; interactions?: string; signal?: { aborted?: boolean } }
@@ -30,7 +31,7 @@ type GuardRouteAction = 'enable' | 'reload'
 type GuardRouteObservation = 'paused' | 'needs-review' | 'changed'
 type GuardRouteState = 'hidden' | 'trusted' | GuardRouteObservation
 type GuardRouteStatus = Readonly<{ state: GuardRouteState; reason?: string }>
-type GuardRouteKind = 'status' | 'preview' | 'commit'
+type GuardRouteKind = 'status' | 'preview' | 'details' | 'commit'
 type GuardRouteBinding = Readonly<{ agent: GuardRouteAgent; root: string }>
 type GuardRoutePending = Readonly<{ peer: GuardRoutePeer; page: symbol; agent: GuardRouteAgent; root: string; challenge: GuardRouteChallenge; action: GuardRouteAction }>
 type GuardRouteRecord = { agent: GuardRouteAgent; root: string; everTrusted: boolean; digest: string | undefined; observation: GuardRouteObservation | undefined }
@@ -223,6 +224,14 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort):
         const live = binding(id)
         if (!live) { forget(id); return send(res, 403, { id, outcome: 'unavailable' }) }
         return previewFor(id, live, peer, res)
+      })
+      route('/dsh-session-guard/details', 'details', false, (_form, id, _peer, res) => {
+        const live = binding(id)
+        if (!live) { forget(id); return send(res, 403, { id, outcome: 'unavailable' }) }
+        try {
+          const details = activation.details(id)
+          return send(res, 200, { id, outcome: 'details', trustRevision: details.trustRevision, preview: details.preview, digest: details.digest })
+        } catch (error) { return send(res, 200, { id, outcome: 'unavailable', reason: message(error) }) }
       })
       route('/dsh-session-guard/commit', 'commit', true, (form, id, peer, res) => {
         const live = binding(id)

@@ -2,6 +2,12 @@
 // contract without importing host packages, so a profile can load it from a
 // file URL. Only the model boundary is simulated; the host runs real sessions,
 // tools, presets, persistence and approvals.
+//
+// A script is { responses: [...] } (A's sequential form) or { rules: [...] }.
+// A rule may match an auxiliary purpose or any text contained in the request
+// messages; each matching rule keeps its own cursor, and repeatLast reuses its
+// last response. A response may delay before streaming; an aborted signal
+// ends the attempt without emitting a completion.
 import { appendFileSync, readFileSync } from 'node:fs'
 
 export const name = 'p0-mock-model'
@@ -9,7 +15,9 @@ export const inject = ['llm']
 
 function loadScript(path) {
   const parsed = JSON.parse(readFileSync(path, 'utf8'))
-  if (!parsed || !Array.isArray(parsed.responses)) throw new Error('p0 mock script must contain { responses: [] }')
+  if (!parsed || (!Array.isArray(parsed.responses) && !Array.isArray(parsed.rules))) {
+    throw new Error('p0 mock script must contain { responses: [] } or { rules: [] }')
+  }
   return parsed
 }
 
@@ -20,13 +28,68 @@ function textBlocks(text) {
   ]
 }
 
+function messageText(messages) {
+  const parts = []
+  for (const message of messages ?? []) {
+    for (const block of message?.content ?? []) {
+      if (block?.type === 'text') parts.push(block.text)
+    }
+  }
+  return parts.join('\n')
+}
+
+function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error('p0-mock aborted before delay'))
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new Error('p0-mock aborted during delay'))
+    }
+    signal?.addEventListener?.('abort', onAbort, { once: true })
+  })
+}
+
 export function apply(ctx, config) {
   const provider = config.provider ?? 'guard-mock'
   const scriptPath = config.script ?? process.env.P0_MOCK_SCRIPT
   const logPath = config.log ?? process.env.P0_MOCK_LOG
   if (!scriptPath) throw new Error('p0-mock-model requires a script path')
   const script = loadScript(scriptPath)
-  let cursor = 0
+  const contextWindow = Number(script.contextWindow ?? 100000)
+  const cursor = new Map()
+  const ruleQueueFor = (rule) => {
+    if (rule === undefined) return [script.responses ?? [], false]
+    if (!cursor.has(rule)) cursor.set(rule, 0)
+    return [rule.responses ?? [], rule.repeatLast === true]
+  }
+  const selectRule = (options) => {
+    if (Array.isArray(script.rules)) {
+      const text = messageText(options.messages)
+      for (const rule of script.rules) {
+        if (rule.purpose !== undefined && options.purpose !== rule.purpose) continue
+        if (rule.contains !== undefined && !text.includes(rule.contains)) continue
+        return rule
+      }
+    }
+    return undefined
+  }
+  const nextResponse = (rule, options) => {
+    const [responses, repeatLast] = ruleQueueFor(rule)
+    if (responses.length === 0) return undefined
+    if (rule === undefined) {
+      const index = cursor.get('default') ?? 0
+      cursor.set('default', index + 1)
+      return responses[index]
+    }
+    const index = cursor.get(rule) ?? 0
+    cursor.set(rule, index + 1)
+    if (index < responses.length) return responses[index]
+    return repeatLast ? responses[responses.length - 1] : undefined
+  }
   const log = (entry) => {
     if (!logPath) return
     appendFileSync(logPath, JSON.stringify(entry) + '\n')
@@ -39,23 +102,26 @@ export function apply(ctx, config) {
       return { width: image.width, height: image.height, maxImageBytes: image.bytes, imageTargetBytes: image.bytes }
     },
     listModels(id) {
-      return Promise.resolve([{ provider: id, id: 'mock-1', name: 'mock-1', context: { contextWindow: 100000 } }])
+      return Promise.resolve([{ provider: id, id: 'mock-1', name: 'mock-1', context: { contextWindow } }])
     },
     resolveModel(id, model) {
-      return Promise.resolve({ provider: id, id: model, name: model, context: { contextWindow: 100000 } })
+      return Promise.resolve({ provider: id, id: model, name: model, context: { contextWindow } })
     },
     async prepareCall(id, model, signal) {
       return { model: await this.resolveModel(id, model, signal), stream: (options) => this.stream(options) }
     },
     async *stream(options) {
-      const index = cursor++
-      const response = script.responses[index]
+      const rule = selectRule(options)
+      const response = nextResponse(rule, options)
       const toolNames = (options.tools ?? []).map(tool => tool.name)
       log({
-        type: 'request', index, provider: options.provider, model: options.model,
+        type: 'request', provider: options.provider, model: options.model,
         sessionId: options.sessionId, purpose: options.purpose, toolNames,
+        rule: Array.isArray(script.rules) ? script.rules.indexOf(rule) : null,
         messageCount: (options.messages ?? []).length,
+        delayMs: response?.delayMs ?? 0,
       })
+      if (response?.delayMs > 0) await sleep(response.delayMs, options.signal)
       if (response === undefined) {
         yield* textBlocks('[p0-mock: script exhausted]')
         yield { type: 'finish', reason: { kind: 'stop' } }
@@ -67,7 +133,7 @@ export function apply(ctx, config) {
         return
       }
       if (response.tool) {
-        const callId = response.id ?? `p0-call-${index + 1}`
+        const callId = response.id ?? `p0-call-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
         yield { type: 'block-start', index: 0, blockType: 'tool-call' }
         yield {
           type: 'block-end', index: 0,
@@ -76,7 +142,7 @@ export function apply(ctx, config) {
         yield { type: 'finish', reason: { kind: 'tool-calls' } }
         return
       }
-      throw new Error(`p0 mock response ${index} is neither text nor tool`)
+      throw new Error(`p0 mock response is neither text nor tool`)
     },
   }
   ctx.effect(() => ctx.llm.registerAdapter([provider], adapter))

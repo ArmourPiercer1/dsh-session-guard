@@ -1,7 +1,6 @@
 name: P0 host verification
 on:
   pull_request:
-    branches: [main]
   push:
     branches: [main]
 permissions:
@@ -21,3 +20,4 @@ jobs:
       - run: npm run p0:install
       - run: npm run p0:fingerprint
       - run: npm run p0:a
+      - run: npm run p0:b

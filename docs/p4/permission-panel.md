@@ -22,6 +22,13 @@ P4 目标：在 C 与 P2 已验收的基础上接入右侧「会话权限控制�
 
 F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误来源/GET/多余 field/trusted 后 c=None 不泄露 preview、details 不应影响 pending/records。F6/F4 测试残余和 200-unavailable 真实用例列为后续 P4 补测。
 
+## P4b 候选预检基础（进行中）
+
+- `readConfigCandidate(context, registry, text)` 是纯候选解析器：校验工作区、策略语法与可表示性，计算候选内容 SHA-256，使用 `pending:<digest>` 虚拟 sourceId，不写盘、不进入 trust store；即使 `.dsh-guard/policy.yaml` 不存在也可校验候选（工作区必须真实存在）。
+- `GuardActivation.validatePolicy(content)` / `GuardHostActivation.validatePolicy(sessionId, content)` 与 owner 路由 `POST /dsh-session-guard/policy-candidate`（字段 `id,content,expectedDigest`）返回候选生效权限预览、预览摘要、配置摘要、策略 revision 和一次性 challenge。该路由仍只允许 owner page、同源；不写入、不确认 trust。
+- 已在 `tests/p1/guard/config.test.ts` 增加候选解析测试，在 `tests/p1/ordinary.mjs` 增加真实宿主候选有效/无效两项断言（P1 ordinary 当前 **28 项**）。
+- 尚未完成写入：`expectedDigest` 仍由调用方传入，尚未对当前文件做 CAS、没有一次性 challenge 校验的 save route、没有 UI 编辑器/差异展示。下一次 P4b 增量先完成 policy read/CAS save/确认后写入和对应 Firefox 测试，再接编辑面板和右侧栏。
+
 ## 审查指出的 P4 High 设计前置项（尚未实现）
 
 1. 信任作用域：当前 `(user, root, preset)` 全局行使同工作区新会话可自动继承确认。P4 需要明确“仅本会话”与“保存到工作区”的信任/生效边界，避免其他会话未经确认扩权；最小方案是 per-activation 内存会话记录 + workspace 持久行 + 显式 scope，如需持久会话/审计则升级 trust schema 与迁移。

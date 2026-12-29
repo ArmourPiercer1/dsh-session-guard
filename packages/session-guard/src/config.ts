@@ -311,10 +311,35 @@ function relaxedTools(tools: readonly ToolPolicy[]): readonly ToolPolicy[] {
   return tools.map(tool => Object.freeze({ ...tool, template: Object.freeze(relaxRules(tool.template)) }))
 }
 
-export function readConfig(context: Context, registry: readonly Capability[]): GuardConfig {
+function readWorkspaceRootId(workspace: string): string {
+  const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  let rootFd = -1
+  try {
+    rootFd = io('context.workspace', 'provide an existing real workspace directory', () => openSync(workspace, flags))
+    const rootStat = io('context.workspace', 'provide an existing real workspace directory', () => fstatSync(rootFd, { bigint: true }))
+    const real = io('context.workspace', 'provide a real workspace directory without symlinks', () => realpathSync('/proc/self/fd/' + rootFd))
+    if (real !== workspace) fail('context.workspace', 'provide a real workspace directory without symlinks or aliases')
+    return `${rootStat.dev}:${rootStat.ino}`
+  } finally {
+    closeQuietly(rootFd)
+  }
+}
+
+export function readConfigCandidate(context: Context, registry: readonly Capability[], text: string): GuardConfig {
   const frozenContext = freezeContext(context)
+  if (typeof text !== 'string') fail('policy.source', 'provide the policy text as a UTF-8 string')
+  const bytes = Buffer.from(text, 'utf8')
+  if (bytes.length < 1 || bytes.length > MAX_POLICY_BYTES) fail('policy.source', `use policy.yaml between 1 and ${MAX_POLICY_BYTES} bytes`)
   const workspace = frozenContext.workspace
-  const source = readSource(workspace)
+  const control = workspace === '/' ? '/' + POLICY_DIR : workspace + '/' + POLICY_DIR
+  const source = control + '/' + POLICY_FILE
+  const rootId = readWorkspaceRootId(workspace)
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  return compileConfigFromSource(frozenContext, registry, { rootId, sourceId: `pending:${digest}`, digest, source, text })
+}
+
+function compileConfigFromSource(frozenContext: Context, registry: readonly Capability[], source: SourceRead): GuardConfig {
+  const workspace = frozenContext.workspace
   const doc = parsePolicy(source.text)
   onlyKeys(doc, TOP_KEYS, 'policy', 'use only version, sandboxBackend, and tools')
   if (doc.get('version') !== 1) fail('policy.version', 'set version to the integer 1')
@@ -351,3 +376,11 @@ export function readConfig(context: Context, registry: readonly Capability[]): G
     snapshot: compiled.value, bodySnapshot: body.value, source: source.source, tools: Object.freeze([...names]),
   })
 }
+
+export function readConfig(context: Context, registry: readonly Capability[]): GuardConfig {
+  const frozenContext = freezeContext(context)
+  const workspace = frozenContext.workspace
+  const source = readSource(workspace)
+  return compileConfigFromSource(frozenContext, registry, source)
+}
+

@@ -6,8 +6,8 @@ export { preparePrograms } from '@dsh-session-guard/dsh-adapter'
 import { preparePrograms, registerPreset, type Installation, type Agent, type Binding, type Host, type Registration } from '@dsh-session-guard/dsh-adapter'
 import { authorizeWeb, sandboxAvailability } from '@dsh-session-guard/execution'
 import type { Capability, Context, ToolKey } from '@dsh-session-guard/policy'
-import { readConfig, type GuardConfig } from './config.ts'
-import type { SandboxAvailability } from './preview.ts'
+import { readConfig, readConfigCandidate, type GuardConfig } from './config.ts'
+import { previewConfig, type SandboxAvailability } from './preview.ts'
 import { createGuardTrust, type Challenge } from './trust.ts'
 import { createGuardSessionService } from './service.ts'
 import { createGuardOfficer } from '@dsh-session-guard/officer'
@@ -34,12 +34,14 @@ export type GuardActivation = Readonly<{
   current(): boolean
   inspect(): Readonly<{ trusted: boolean; revision: number }>
   details(): Readonly<{ trustRevision: number; preview: string; digest: string }>
+  validatePolicy(content: string): Readonly<{ preview: string; digest: string; configDigest: string; revision: number }>
   ready(): Promise<void>
 }>
 export type GuardHostActivation = ManagedRegistration & ReviewPort & Readonly<{
   close(): Promise<void>
   inspect(sessionId: string): Readonly<{ trusted: boolean; revision: number }>
   details(sessionId: string): Readonly<{ trustRevision: number; preview: string; digest: string }>
+  validatePolicy(sessionId: string, content: string): Readonly<{ preview: string; digest: string; configDigest: string; revision: number }>
 }>
 
 type WebName = 'web_search' | 'web_fetch'
@@ -166,6 +168,13 @@ function configIdentity(config: GuardConfig): string {
   if (identity === undefined) throw new Error('guard configuration identity is invalid')
   return identity
 }
+function configuredCapabilities(deps: GuardActivationDeps): Capability[] {
+  const configured = [...CAPABILITIES]
+  if (deps.programs?.glob) configured.push(deps.programs.glob.capability)
+  if (deps.programs?.grep) configured.push(deps.programs.grep.capability)
+  if (deps.programs?.bash) configured.push(deps.programs.bash.capability)
+  return configured
+}
 function readAuthoritative(
   host: Host, agent: Agent, id: string, deps: GuardActivationDeps, generation: number, revision: number,
 ): GuardConfig {
@@ -174,11 +183,7 @@ function readAuthoritative(
   if (!presetMatches(host, agent, id)) throw new Error('guard preset is not composed for this session')
   const subject = Object.freeze({ host: deps.hostId, session: agent.session.id, generation, product: 'guard' as const })
   const context: Context = Object.freeze({ workspace, revision, subject })
-  const configured = [...CAPABILITIES]
-  if (deps.programs?.glob) configured.push(deps.programs.glob.capability)
-  if (deps.programs?.grep) configured.push(deps.programs.grep.capability)
-  if (deps.programs?.bash) configured.push(deps.programs.bash.capability)
-  const config = readConfig(context, configured)
+  const config = readConfig(context, configuredCapabilities(deps))
   assertSupported(config, deps.programs)
   // The old lease can still mask tools. The new lease verifies live definitions after detach.
   return config
@@ -300,6 +305,19 @@ function makeEntry(
       throw error
     }
   }
+  const validatePolicy = (content: string): Readonly<{ preview: string; digest: string; configDigest: string; revision: number }> => {
+    const workspace = workspacePath(host, agent, deps)
+    assertSafeWorkspaceHome(workspace, deps.home)
+    if (!presetMatches(host, agent, registration.id)) throw new Error('guard preset is not composed for this session')
+    const base = observed
+    const revision = base?.revision ?? 1
+    const subject = Object.freeze({ host: deps.hostId, session: agent.session.id, generation: base?.generation ?? generation, product: 'guard' as const })
+    const context: Context = Object.freeze({ workspace, revision, subject })
+    const config = readConfigCandidate(context, configuredCapabilities(deps), content)
+    assertSupported(config, deps.programs)
+    const preview = previewConfig(config, (deps.sandbox ?? sandboxAvailability)())
+    return Object.freeze({ preview: preview.text, digest: preview.digest, configDigest: config.digest, revision })
+  }
   const inspect = (): Readonly<{ trusted: boolean; revision: number }> => {
     let revision = observed?.revision ?? 1
     let trusted = false
@@ -310,7 +328,7 @@ function makeEntry(
     } catch { trusted = false }
     return Object.freeze({ trusted, revision })
   }
-  return Object.freeze({ begin, accept, cancel, close, reload: begin, ready, current: () => current(true), inspect, details: () => trust.details() })
+  return Object.freeze({ begin, accept, cancel, close, reload: begin, ready, current: () => current(true), inspect, details: () => trust.details(), validatePolicy })
 }
 
 export function createGuardActivation(
@@ -424,6 +442,7 @@ export async function activateGuard(host: Host, deps: GuardActivationDeps, exist
     reload(sessionId: string) { requireOpen(); return checkWorkspace(sessionId).reload() },
     inspect(sessionId: string) { requireOpen(); return ensure(sessionId).inspect() },
     details(sessionId: string) { requireOpen(); return ensure(sessionId).details() },
+    validatePolicy(sessionId: string, content: string) { requireOpen(); return ensure(sessionId).validatePolicy(content) },
     close,
   })
 }

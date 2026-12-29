@@ -35,9 +35,9 @@ F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误�
 - 测试：`tests/p1/guard/config.test.ts` 覆盖候选规则变化、缺失文件、候选不得进入 trust、policy 读写/冲突/初始创建；`tests/p1/ordinary.mjs` 覆盖 policy read、候选有效/无效/不同规则/不写盘/未绑定/过期版本、CAS save 冲突、成功写入、一次性 token 重放、普通 fetch 保存被 403、隐藏 iframe/用户手势保存和 source symlink 拒绝。P1 ordinary 当前 **38 项**通过。同 root 第二个会话的自动撤权真实宿主回归尚未补。
 - 独立审查 `.artifacts/research/review-p4b.md`（候选基础）残余 Blocker 0；新增 save 的审查 `.artifacts/research/review-p4b-save.md` 结论残余 Blocker 0但列出 NH1/NH2/NH3：
   - NH1 已修：save 改为 navigation/隐藏 iframe 手势，P1 加普通 fetch 403 和 iframe 成功保存断言；
-  - NH2 代码已修：save 成功后调用端内 workspace invalidation，真实双会话回归仍待补；
+  - NH2 代码已修：save 成功后调用端内 workspace invalidation，并清理同 root 其他会话的 route pending/records、取消旧 trust pending；真实双会话/长运行 PTY 回归仍待补；
   - NH3 未解决：trust store 仍按 `(user, root, preset)` 全局，工作区保存/确认后的新会话会继承新配置；当前实现和文档不得宣称已满足“其他会话未经确认不自动扩权”，也不实现本会话作用域。
-  - 其他审查项：CAS 写路径仍为同步 CAS+rename，无跨进程锁/目录 fd 相对写，属于后续硬化；save 写失败/写后读回失败仍 cancel 并报告 unavailable；token ticket 的 digest 未使用；无目录 fsync；这些留待 UI 前/后继续处理。新增 save 已做独立审查但修复尚未复审。
+  - 其他审查项：CAS 写路径仍为同步 CAS+rename，无跨进程锁/目录 fd 相对写，属于后续硬化；save 写失败/写后读回失败仍 cancel 并报告 unavailable；token ticket 的 digest 未使用；无目录 fsync；这些留待 UI 前/后继续处理。NH2 复审补充的测试（同 root 双会话、长运行 PTY/旧 pending、不同 workspace、fake-host spy）尚未补；跨进程/另一 DSH 实例不覆盖。`makeKey` 也拒绝 pending sourceId。
 
 ## 审查指出的 P4 High 设计前置项（尚未实现）
 

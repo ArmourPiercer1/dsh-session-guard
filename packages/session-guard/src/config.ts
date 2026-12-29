@@ -449,4 +449,3 @@ export function readConfig(context: Context, registry: readonly Capability[]): G
   const source = readSource(workspace)
   return compileConfigFromSource(frozenContext, registry, source)
 }
-

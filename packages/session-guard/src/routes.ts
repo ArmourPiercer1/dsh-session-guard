@@ -94,6 +94,22 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort):
   }
   const forget = (id: string): void => { if (id) { pending.delete(id); records.delete(id) } }
   const cancel = (id: string): void => { try { activation.cancel(id) } catch {} }
+  const invalidateSameRoot = (id: string, root: string): void => {
+    for (const [sessionId, ticket] of [...pending]) {
+      if (sessionId === id || ticket.root !== root) continue
+      pending.delete(sessionId); cancel(sessionId)
+    }
+    for (const [sessionId] of [...policyPending]) {
+      if (sessionId !== id) {
+        const ticket = policyPending.get(sessionId)
+        if (ticket !== undefined && ticket.root === root) policyPending.delete(sessionId)
+      }
+    }
+    for (const [sessionId, record] of [...records]) {
+      if (sessionId === id || record.root !== root) continue
+      put(records, sessionId, { ...record, observation: 'changed' })
+    }
+  }
   const sync = (id: string, live: GuardRouteBinding): void => {
     const record = records.get(id), ticket = pending.get(id)
     if (record && (record.agent !== live.agent || record.root !== live.root)) records.delete(id)
@@ -285,10 +301,12 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort):
         try {
           const document = writePolicyDocument(live.root, ticket.expected, ticket.content)
           try { activation.invalidateWorkspace(id) } catch {}
+          invalidateSameRoot(id, live.root)
           pending.delete(id); cancel(id)
           return send(res, 200, { id, outcome: 'saved', exists: document.exists, digest: document.digest })
         } catch (error) {
           try { activation.invalidateWorkspace(id) } catch {}
+          invalidateSameRoot(id, live.root)
           pending.delete(id); cancel(id)
           if (error instanceof PolicyConflict) {
             let current = { exists: false, digest: '' }

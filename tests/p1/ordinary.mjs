@@ -187,7 +187,7 @@ tools:
       const text = (frame?.contentDocument?.body?.textContent ?? '').trim()
       const button = document.getElementById('p4-save-button-' + name.slice('p4-save-'.length))
       if (button && button.parentElement) button.remove()
-      const form = frame?.previousElementSibling
+      const form = frame?.nextElementSibling
       try { if (form && form.tagName === 'FORM') form.remove() } catch {}
       frame?.remove()
       try { return JSON.parse(text) } catch { return { error: 'unparsed-save-response', text: text.slice(0, 500) } }

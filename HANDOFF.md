@@ -10,7 +10,7 @@
 
 ## 下一步
 
-依次读[体验](docs/product.md)、[架构](docs/architecture.md)和[计划](docs/plan.md)。P0 实验 A、B 已通过，见下文。下一项是实验 C：普通会话 Web 侧栏、人类管理通道、审批卡片与切换会话；随后 D（不装 Guard 的原生 Team）。通过前不迁移 Team，不声明新版本可用。
+依次读[体验](docs/product.md)、[架构](docs/architecture.md)和[计划](docs/plan.md)。P0 实验 A、B、C 已通过，见下文。下一项是实验 D：不装 Guard 的原生 Team。通过前不迁移 Team，不声明新版本可用。
 
 每轮交接在此追加 PR、提交、验证命令、证据与未解决项。机器生成日志留在忽略目录。
 
@@ -34,3 +34,11 @@
 - 验证命令：`npm run p0:b`（**93 项检查全部通过**）、`npm run p0:a`（102 项仍通过）、`npm test`、`unshare -rn npm run p0:b`。证据见[实验 B](docs/p0/experiment-b.md)。
 - 实测要点：独立 `p0-officer` 首步只含 `read_script, skill, structured_output`；读取两层脚本、加载登记技能、真实压缩事件与压缩模型请求、提交经宿主校验的结构化决定；父请求者阻塞期间 Officer 完成；父级 `danger-full-access` 会复制到子会话的 delegation 事件，Guard 在首步前追加 `sandbox/mode: read-only` 关闭继承；子审批钉 `never`，递归审批被拒绝；越界读/隐藏 write/bash/web_fetch/未登记技能/伪造凭据均被拒绝；取消、超时、用户接管丢弃迟到结果并移除子 Agent；SDK 拒绝直接 resume 子会话。
 - 未决：宿主 sandbox 只约束写入；P0 Officer 故意不挂 bash/Web，受限短进程与 OS 级网络/凭据隔离留 P1/P2；真实 Web 人类通道在 C；父级 Auto 未在 sdk-preset 挂载；Officer/审批代理为测试垫片。
+
+## 2026-12-30　P0 实验 C
+
+- [PR #5](https://github.com/ArmourPiercer1/dsh-session-guard/pull/5)，分支 `p0/human-entry`，提交 c57147b。PR #3（A）和 PR #4（B）已合入 main（2026-12-29T18:40Z 左右）；本 PR 带 C 与跨 A/B/C 硬化，CI 本机前运行中。没有运行时代码迁入、不发布插件、不改 Team。
+- 验证命令：`npm run p0:a`（102 项）、`npm run p0:b`（95 项）、`npm run p0:c`（**44 项**）、`npm test`、`node scripts/check.mjs`；A/B 曾在本机无网络命名空间中通过，C 在只开 loopback 的 `unshare -rn` 中通过。证据见[实验 C](docs/p0/experiment-c.md)。
+- 宿主摘要在 `tests/p0/host-lock.json` 固定完整传递依赖；`npm run p0:install` 用 `npm ci` 重放并核对 lock SHA `e290539a…`、bin SHA `d35e3bd5…`，实际安装 389 个 `@deepseek-ai/*` 包（npm 跳过一个 optional LibreOffice 平台包）。
+- 实测要点：新建会话选择“强化管控”；右侧栏 Guard 面板随会话切换显示 A=guard-strict / B=standard 与对应权限/工具集；待办出现和配置变更不抢焦点；等待期间可操作/新建 B，A 待办保留；Allow 后模型继续；重复决定 409、跨会话 409、配置 revision 变更后 stale 卡片 409 且 UI 报错；管理端点 401（无 Cookie）/403（Cookie 无页面 nonce）/200（页面 nonce）；标准会话模型直接调用 `guard_decide` 为 unknown tool，bash curl 为 HTTP:401；启动 token 未落盘。
+- 未决：本机 Chromium headless 对宿主 Web UI 主线程不可响应，真实浏览器验收使用 Firefox headless（真实 Firefox）；正式浏览器组合留 P4/P6。C 的 nonce 是进程级页面能力，不是每名人强认证；内建 Trajectory 未改，审批摘要是同 view 环的 Guard Audit 视图；真实 Web user-approval 卡片与多用户 nonce 隔离留 P2/P4。管理、面板、审批状态机是接口测试垫片。

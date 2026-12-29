@@ -32,6 +32,7 @@
     "@dsh-session-guard/policy": "file:../policy",
     "@dsh-session-guard/execution": "file:../execution",
     "@dsh-session-guard/dsh-adapter": "file:../dsh-adapter",
+    "@dsh-session-guard/officer": "file:../officer",
     "yaml": "2.9.0"
   },
   "peerDependencies": {

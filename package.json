@@ -26,7 +26,10 @@
     "p2:gate": "node tests/p2/gate.mjs",
     "p2:unit": "node --test tests/p2/approval.test.mjs tests/p2/config-ask.test.mjs tests/p2/ask-support.test.mjs",
     "p2:verify": "npm run typecheck && npm run build && npm run p2:unit && npm run p1:ordinary && npm run p2:gate && npm run p2:service",
-    "p2:service": "node tests/p2/service.mjs"
+    "p2:service": "node tests/p2/service.mjs",
+    "p3:officer": "node tests/p3/officer.mjs",
+    "p3:verify": "npm run typecheck && npm run build && npm run p1:unit && npm run p2:unit && npm run p3:unit && npm run p1:ordinary && npm run p2:gate && npm run p2:service && npm run p3:officer",
+    "p3:unit": "node --test tests/p3/officer-lifecycle.test.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-home-paths": "0.3.0-rc.1",
@@ -39,6 +42,7 @@
     "packages/policy",
     "packages/execution",
     "packages/dsh-adapter",
-    "packages/approval"
+    "packages/approval",
+    "packages/officer"
   ]
 }

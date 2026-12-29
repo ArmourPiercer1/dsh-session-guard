@@ -10,6 +10,7 @@ import { readConfig, type GuardConfig } from './config.ts'
 import type { SandboxAvailability } from './preview.ts'
 import { createGuardTrust, type Challenge } from './trust.ts'
 import { createGuardSessionService } from './service.ts'
+import { createGuardOfficer } from '@dsh-session-guard/officer'
 export type { GuardSessionService, GuardLeaseView, GuardServiceResult } from './service.ts'
 
 export type TrustedWorkspace = Readonly<{ path: string; sessionIds: readonly string[] }>
@@ -424,7 +425,7 @@ export async function activateGuard(host: Host, deps: GuardActivationDeps, exist
   })
 }
 
-export const inject = ['loader', 'fs', 'agentPresets', 'agents', 'tools', 'approval', 'workspaceRegistry', 'webServer', 'deviceHub', 'web']
+export const inject = ['loader', 'fs', 'agentPresets', 'agents', 'tools', 'approval', 'subagents', 'workspaceRegistry', 'webServer', 'deviceHub', 'web']
 type Lifecycle = { on(event: 'dispose', release: () => unknown): unknown }
 const active = new WeakMap<Lifecycle, symbol>()
 
@@ -432,14 +433,18 @@ export function registerManaged(ctx: Host) {
   return registerPreset(ctx, 'guard')
 }
 
-export function apply(ctx: Lifecycle) {
+export function apply(ctx: Lifecycle, pluginConfig?: unknown) {
   if (active.has(ctx)) throw new Error('plugin already active on this context')
   const incarnation = Symbol()
   active.set(ctx, incarnation)
   let activation: GuardHostActivation | undefined
   let service: { dispose(): void } | undefined
-  const release = () => {
+  let officer: { dispose(): Promise<void> } | undefined
+  const release = async () => {
     if (active.get(ctx) === incarnation) active.delete(ctx)
+    const officerRuntime = officer
+    officer = undefined
+    try { await officerRuntime?.dispose() } catch {}
     service?.dispose()
     service = undefined
     return activation?.close()
@@ -449,11 +454,11 @@ export function apply(ctx: Lifecycle) {
     if (typeof ctx.effect !== 'function') throw new Error('lifecycle effect unavailable')
     ctx.effect(() => release)
   } catch (error) { release(); throw error }
-  return start(ctx as unknown as Host).catch(async error => {
+  return start(ctx as unknown as Host, pluginConfig).catch(async error => {
     await release()
     throw error
   })
-  async function start(host: Host) {
+  async function start(host: Host, pluginConfig: unknown) {
     const { resolveDshHome } = await import('@deepseek-ai/dsh-home-paths')
     if (active.get(ctx) !== incarnation) return
     const home = resolveDshHome()
@@ -466,11 +471,17 @@ export function apply(ctx: Lifecycle) {
     if (active.get(ctx) !== incarnation) return
     activation = await activateGuard(host, { ...(programs ? { programs } : {}), home, user: String(uid), hostId: randomUUID(), workspaces: () => registry.list() })
     if (active.get(ctx) !== incarnation) { await activation.close(); return }
+    const configured = pluginConfig === undefined ? undefined : (typeof pluginConfig === 'object' && pluginConfig !== null ? (pluginConfig as { officer?: unknown }).officer : undefined)
+    let createdOfficer
+    try { createdOfficer = await createGuardOfficer(host, configured) } catch { createdOfficer = undefined }
+    if (active.get(ctx) !== incarnation) { if (createdOfficer) await createdOfficer.dispose(); await activation.close(); return }
+    officer = createdOfficer
     const created = createGuardSessionService(host, activation)
     service = created
     const provide = (ctx as unknown as { provide?: (name: string, value: unknown) => void }).provide
     if (typeof provide !== 'function') throw new Error('session guard service cannot be provided')
     provide.call(ctx, 'sessionGuard', created.service)
+    if (createdOfficer !== undefined) provide.call(ctx, 'guardOfficer', createdOfficer.service)
     registerGuardRoutes(host as unknown as GuardWebHost, activation)
   }
 }

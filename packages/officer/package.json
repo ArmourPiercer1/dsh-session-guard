@@ -1,0 +1,12 @@
+{
+  "name": "@dsh-session-guard/officer",
+  "version": "0.0.0-p3",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@dsh-session-guard/dsh-adapter": "file:../dsh-adapter"
+  }
+}

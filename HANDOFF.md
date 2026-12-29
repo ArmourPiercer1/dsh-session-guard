@@ -78,5 +78,5 @@
 ## 2026-12-30　P4 普通会话权限面板（进行中）
 
 - 分支 `p4/ordinary`，草稿 [PR #10](https://github.com/ArmourPiercer1/dsh-session-guard/pull/10)，从 P3 合并提交 `e82774b` 起；工作树 `.artifacts/worktrees/p4-ordinary`。不视为 P4 完成。
-- 首个增量：`trust.details()`/激活 `details`/`GuardHostActivation.details`，owner 路由 `/dsh-session-guard/details`，既有面板在 Trusted 状态显示当前生效权限预览与 revision；`tests/p1/ordinary.mjs` 增加 2 项断言（当前 23 项）。已做 `npm run build`、P1/P2 单测与 P1 ordinary。
+- 首个增量：`trust.details()`/激活 `details`/`GuardHostActivation.details`，owner 路由 `/dsh-session-guard/details`，既有面板在 Trusted 状态显示当前生效权限预览与 revision；`tests/p1/ordinary.mjs` 增加 5 项面板/路由断言（当前 26 项）。已做 `npm run build`、P1/P2 单测与 P1 ordinary。独立审查 `.artifacts/research/review-p4.md` 认为当前增量无 Blocker，可保留并并入后续 P4；F1/F2/F3/F4/F5/F6 已修正。审查列出的三个 P4 High 设计前置项（信任作用域、候选预检/写入 CAS、ask→Officer 接线）尚未实现，详见 docs/p4。
 - P4 仍待完成：右侧栏 `sidebarRightTabs` 权限面板（当前仍为 input dock）、初始配置创建与权限编辑、候选预检/差异/确认后写入、工作区级保存的受影响会话与并发/预期 revision 冲突、会话级与工作区级保存区分、P2 ask 到 Officer 路由及进度/真实接管 UI、完整 Firefox 回归与独立审查。详见 `docs/p4/permission-panel.md`。下一步从持久保存的预检/版本冲突 API 和右栏面板切入。

@@ -33,13 +33,13 @@ export type GuardActivation = Readonly<{
   close(): void
   current(): boolean
   inspect(): Readonly<{ trusted: boolean; revision: number }>
-  details(): Readonly<{ revision: number; preview: string; digest: string }>
+  details(): Readonly<{ trustRevision: number; preview: string; digest: string }>
   ready(): Promise<void>
 }>
 export type GuardHostActivation = ManagedRegistration & ReviewPort & Readonly<{
   close(): Promise<void>
   inspect(sessionId: string): Readonly<{ trusted: boolean; revision: number }>
-  details(sessionId: string): Readonly<{ revision: number; preview: string; digest: string }>
+  details(sessionId: string): Readonly<{ trustRevision: number; preview: string; digest: string }>
 }>
 
 type WebName = 'web_search' | 'web_fetch'
@@ -496,7 +496,7 @@ export function guardClient(load: (id: string) => unknown): {
 } {
   type StatusState = 'hidden' | 'paused' | 'trusted' | 'needs-review' | 'changed'
   type StatusReply = { state: StatusState; id: string; reason?: string }
-  type DetailsReply = { revision: number; preview: string; digest: string }
+  type DetailsReply = { trustRevision: number; preview: string; digest: string }
   type ActivePreview = { id: string; outcome: 'preview'; challenge: string; digest?: string | undefined; previous?: string | undefined; preview?: string | undefined; expires?: number | undefined; action: 'enable' | 'reload' }
   type PreviewReply = ActivePreview | { id: string; outcome: 'trusted' | 'unavailable'; reason?: string }
   type CommitOutcome = 'enabled' | 'reloaded' | 'cancelled' | 'changed' | 'expired' | 'invalid'
@@ -537,10 +537,10 @@ export function guardClient(load: (id: string) => unknown): {
   }
   function parseDetails(value: unknown, id: string): DetailsReply | null {
     if (!isRecord(value) || value.id !== id || value.outcome !== 'details') return null
-    const revision = value.revision, preview = value.preview, digest = value.digest
+    const revision = value.trustRevision, preview = value.preview, digest = value.digest
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) return null
     if (typeof preview !== 'string' || typeof digest !== 'string') return null
-    return { revision, preview, digest }
+    return { trustRevision: revision, preview, digest }
   }
   function parseCommit(value: unknown): { outcome: CommitOutcome; reason?: string } | null {
     const outcome = isRecord(value) ? value.outcome : undefined
@@ -575,7 +575,7 @@ export function guardClient(load: (id: string) => unknown): {
     const t = zh ? {
       title: '会话权限', review: '查看权限', change: '更改权限', reviewing: '正在查看…', confirming: '正在确认…', confirm: '确认启用', reload: '重新加载更改', cancel: '取消',
       frame: '权限确认结果', preview: '权限更改预览', paused: '已暂停', trusted: '已信任', needs: '待确认', changed: '已更改', digest: 'SHA-256 ', previous: '此前 SHA-256 ',
-      trustedNote: '当前权限已受信任。', effective: '当前生效权限', revision: '修订 ', unavailable: '权限暂不可用。请检查 .dsh-guard/policy.yaml 后重试。', loadError: '无法加载权限。请检查 .dsh-guard/policy.yaml 后重新查看。', commitError: '无法确认，请重新查看。',
+      trustedNote: '当前权限已受信任。', effective: '当前生效权限', revision: '受信任修订 ', unavailable: '权限暂不可用。请检查 .dsh-guard/policy.yaml 后重试。', loadError: '无法加载权限。请检查 .dsh-guard/policy.yaml 后重新查看。', commitError: '无法确认，请重新查看。',
       enabled: '已启用', reloaded: '已重新加载', cancelled: '已取消', cChanged: '已更改', expired: '已过期', invalid: '已失效',
       setupTitle: '检查会话权限配置', setupIntro: '请检查工作区中的权限文件 ', setupIntroAfter: '。再次确认权限前，会话保持暂停。',
       setupHow: '请在受限会话之外手动创建或修正该文件，例如使用外部编辑器、终端，或让不受限的会话协助准备。本页会自动刷新。',
@@ -583,13 +583,13 @@ export function guardClient(load: (id: string) => unknown): {
     } : {
       title: 'Session permissions', review: 'Review permissions', change: 'Change permissions', reviewing: 'Reviewing…', confirming: 'Confirming…', confirm: 'Confirm enable', reload: 'Reload changes', cancel: 'Cancel',
       frame: 'Permission confirmation result', preview: 'Permission change preview', paused: 'Paused', trusted: 'Trusted', needs: 'Needs review', changed: 'Changed', digest: 'SHA-256 ', previous: 'Previous SHA-256 ',
-      trustedNote: 'The current permissions are trusted.', effective: 'Effective permissions', revision: 'Revision ', unavailable: 'Permissions are unavailable. Check .dsh-guard/policy.yaml and try again.', loadError: 'Could not load permissions. Check .dsh-guard/policy.yaml and review again.', commitError: 'Could not confirm. Review again.',
+      trustedNote: 'The current permissions are trusted.', effective: 'Effective permissions', revision: 'Trusted revision ', unavailable: 'Permissions are unavailable. Check .dsh-guard/policy.yaml and try again.', loadError: 'Could not load permissions. Check .dsh-guard/policy.yaml and review again.', commitError: 'Could not confirm. Review again.',
       enabled: 'enabled', reloaded: 'reloaded', cancelled: 'cancelled', cChanged: 'changed', expired: 'expired', invalid: 'invalid',
       setupTitle: 'Check session permissions', setupIntro: 'Check the workspace policy at ', setupIntroAfter: '. The session stays paused until permissions can be verified.',
       setupHow: 'Edit the file outside this session. Use a text editor or an unrestricted session. This page checks for changes automatically.',
       templateNote: 'This example allows reads under src only.', templateLabel: 'Minimal policy template',
     }
-    const [status, setStatus] = useState<StatusReply | null>(null), [preview, setPreview] = useState<ActivePreview | null>(null), [details, setDetails] = useState<DetailsReply | null>(null)
+    const [status, setStatus] = useState<StatusReply | null>(null), [preview, setPreview] = useState<ActivePreview | null>(null), [details, setDetails] = useState<DetailsReply | null>(null), [detailsError, setDetailsError] = useState(false)
     const [notice, setNotice] = useState<string | null>(null), [reviewing, setReviewing] = useState(false), [submitting, setSubmitting] = useState(false)
     const [frameName] = useState<string>(() => 'dsh-guard-result-' + (++sequence))
     const frameRef = useRef<HTMLIFrameElement | null>(null), pending = useRef<{ id: string; frame: HTMLIFrameElement } | null>(null)
@@ -616,12 +616,17 @@ export function guardClient(load: (id: string) => unknown): {
       return () => { alive = false; controller.abort(); if (timer !== undefined) clearTimeout(timer); previewAbort.current?.abort(); previewAbort.current = null; pending.current = null }
     }, [id])
     useEffect(() => {
-      if (!id || status?.id !== id || status.state !== 'trusted') { setDetails(null); return }
+      if (!id || status?.id !== id || status.state !== 'trusted') { setDetails(null); setDetailsError(false); return }
       const controller = new AbortController()
-      void request('/dsh-session-guard/details', [['id', id]], controller.signal)
-        .then(value => { if (!controller.signal.aborted) setDetails(parseDetails(value, id)) })
-        .catch(() => { if (!controller.signal.aborted) setDetails(null) })
-      return () => controller.abort()
+      let timer: ReturnType<typeof setInterval> | undefined
+      const load = (): void => {
+        void request('/dsh-session-guard/details', [['id', id]], controller.signal)
+          .then(value => { if (!controller.signal.aborted) { setDetails(parseDetails(value, id)); setDetailsError(false) } })
+          .catch(() => { if (!controller.signal.aborted) { setDetails(null); setDetailsError(true) } })
+      }
+      load()
+      timer = setInterval(load, 5000)
+      return () => { controller.abort(); if (timer !== undefined) clearInterval(timer) }
     }, [id, status?.id, status?.state])
     async function review(): Promise<void> {
       if (!id || !status || status.id !== id || reviewing || submitting) return
@@ -682,9 +687,10 @@ export function guardClient(load: (id: string) => unknown): {
         h('div', { style: css.templateNote }, t.templateNote),
         h('pre', { style: css.pre, tabIndex: 0, 'aria-label': t.templateLabel }, h('code', null, POLICY_TEMPLATE)),
       ) : null,
+      visible && shownStatus?.state === 'trusted' && !activePreview && detailsError ? h('div', { style: css.notice }, t.unavailable) : null,
       visible && shownStatus?.state === 'trusted' && !activePreview && details ? h('div', { style: css.panel },
         h('div', { style: css.title }, t.effective),
-        h('div', { style: css.mono }, t.revision + String(details.revision)),
+        h('div', { style: css.mono }, t.revision + String(details.trustRevision)),
         h('pre', { style: css.pre, tabIndex: 0, 'aria-label': t.effective }, details.preview),
       ) : null,
       visible && activePreview ? h('div', { style: css.panel },

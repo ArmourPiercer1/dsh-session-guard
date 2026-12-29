@@ -14,17 +14,20 @@ export function apply(ctx, config) {
     try { mode = readFileSync(modePath, 'utf8').trim() || 'allow' } catch {}
     log({
       event: 'request', sessionId: request?.agent?.session?.id ?? null,
-      tool: request?.toolName ?? null, callId: request?.callId ?? null, reason: request?.reason ?? null, mode,
+      tool: request?.toolName ?? null, callId: request?.callId ?? null, reason: request?.reason ?? null,
+      displayReason: request?.displayReason ?? null, mode,
     })
     if (mode === 'allow') return 'allowed-once'
     if (mode === 'reject') return 'rejected'
     if (mode === 'cancel') return 'cancelled'
+    if (mode === 'unavailable') return 'unavailable'
+    if (mode === 'pass') return next()
     if (mode === 'cancel-late') {
       return new Promise(resolve => {
         setTimeout(() => resolve('cancelled'), 5_000)
       })
     }
-    return next()
+    return 'unavailable'
   }
   // Our test answerer must win over the Web client's remote answerer.
   ctx.on('approval/request', handler, { prepend: true })

@@ -10,11 +10,13 @@ import { readRegular, type Options, type Result } from './calls.ts'
 import { BINDING, FS, presetBinding } from './preset-binding.ts'
 import { releaseQueue } from './session-lease.ts'
 import { ApprovalBroker } from '@dsh-session-guard/approval'
-import { decide, type Effect } from '@dsh-session-guard/policy'
+import { decide } from '@dsh-session-guard/policy'
+import { approvalEffectsFor, approvalSummaryFor } from './approval-input.ts'
 
 type NativeName = ProgramName | Mutation
 const READ = 'read', WEB = 'web'
 const APPROVAL_WINDOW_MS = 120_000
+const APPROVAL_EXECUTION_WINDOW_MS = 30 * 60_000
 
 export type Reader = {
   provider: object; install(native: unknown, programs: ReadonlyMap<string, object>): void; ready(agent: Agent): Promise<void>;
@@ -92,41 +94,63 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       return lease.authorizedWeb.every(name => pinned.has(name) && ctx.tools.get(name, agent) === pinned.get(name))
     } catch { return false }
   }
-  function approvalEffects(exec: Execution): readonly Effect[] | undefined {
-    const args = record(exec.arguments) ? exec.arguments : undefined
-    const target = typeof args?.file_path === 'string' ? args.file_path : undefined
-    if (exec.name === 'read') return target === undefined ? undefined : [{ effect: 'read', target }]
-    if (exec.name === 'write') return target === undefined ? undefined : [{ effect: 'write', target }]
-    if (exec.name === 'edit') return target === undefined ? undefined : [{ effect: 'read', target }, { effect: 'write', target }]
-    if (exec.name === 'grep' || exec.name === 'glob' || exec.name === 'bash') return [{ effect: 'execute' }]
-    if (exec.name === 'web_search' || exec.name === 'web_fetch') return [{ effect: 'web' }]
-    return undefined
+  type ApprovalNeed = Readonly<{
+    summary: string; reason: string; details: string
+    displayReason: Readonly<{ en: string; zh: string }>
+  }>
+  type ApprovalRequirement =
+    | Readonly<{ kind: 'ask'; need: ApprovalNeed }>
+    | Readonly<{ kind: 'deny'; reason: string }>
+  function hasAskRules(rules: Readonly<{ read?: { ask?: readonly string[] }; write?: { ask?: readonly string[] }; execute?: string; web?: string }>): boolean {
+    return (rules.read?.ask?.length ?? 0) > 0 || (rules.write?.ask?.length ?? 0) > 0 || rules.execute === 'ask' || rules.web === 'ask'
   }
-  function approvalRequirement(lease: Lease, exec: Execution): string | undefined {
+  function approvalRequirement(lease: Lease, exec: Execution): ApprovalRequirement | undefined {
     if (exec.host) return undefined
     const snapshot = lease.binding.approvalSnapshot
     if (snapshot === undefined) return undefined
     const tool = snapshot.tools.find(item => item.capability.key.name === exec.name)
     if (tool === undefined) return undefined
-    const effects = approvalEffects(exec)
-    if (effects === undefined) return undefined
+    const asks = hasAskRules(tool.template)
+    if (!asks) return undefined
+    const effects = approvalEffectsFor(exec.name, exec.arguments)
+    if (effects === undefined) {
+      // A policy carries ask rules, but this call cannot be mapped to exact
+      // effects. Never fall back to an unapproved session-level allow.
+      return { kind: 'deny', reason: `guard cannot determine approval scope for ${exec.name}` }
+    }
     try {
       const decision = decide(snapshot, { context: lease.context, key: tool.capability.key, effects })
-      return decision.verdict === 'ask' ? `Guard requires approval for ${exec.name}: ${decision.reason}` : undefined
-    } catch { return undefined }
+      if (decision.verdict !== 'ask') return undefined
+      const summary = approvalSummaryFor(exec.name, exec.arguments)
+      const reason = `Guard requires approval for ${exec.name}: ${summary} — ${decision.reason}`
+      const displayReason = Object.freeze({
+        en: `Guard requests approval for ${exec.name}. ${summary}. Policy: ${decision.reason}`,
+        zh: `会话守卫请求批准 ${exec.name}：${summary}。策略：${decision.reason}`,
+      })
+      return { kind: 'ask', need: Object.freeze({ summary, reason, details: JSON.stringify({ summary, policy: decision.reason }), displayReason }) }
+    } catch { return { kind: 'deny', reason: `guard approval evaluation failed for ${exec.name}` } }
   }
   async function preExecute(exec: Execution, next: () => Promise<unknown>): Promise<unknown> {
     if (!enabled || closed) return next()
     const lease = leases.get(exec.agent)
     if (lease === undefined || !validLease(exec.agent, lease)) return next()
-    const reason = approvalRequirement(lease, exec)
-    if (reason === undefined) return next()
+    // Do not ask the human about a call the owned reader would refuse anyway.
+    const webName = isWebName(exec.name) ? exec.name : undefined
+    if (webName !== undefined && !lease.authorizedWeb.includes(webName)) return next()
+    if (exec.name === READ && (!lease.readVisible || exec.host)) return next()
+    if (exec.name === 'write' || exec.name === 'edit' || exec.name === 'grep' || exec.name === 'glob' || exec.name === 'bash') {
+      if (exec.host || !lease.pinned.includes(exec.name) || exec.definition !== installed.get(exec.name)) return next()
+    }
+    const requirement = approvalRequirement(lease, exec)
+    if (requirement === undefined) return next()
+    if (requirement.kind === 'deny') return { kind: 'deny', reason: requirement.reason }
+    const need = requirement.need
     const now = Date.now()
     const opened = approvals.open({
       sessionId: lease.context.subject.session, generation: lease.context.subject.generation,
       revision: lease.context.revision, tool: exec.name,
       ...(exec.callId === undefined ? {} : { callId: exec.callId }),
-      reason, createdAt: now, deadline: now + APPROVAL_WINDOW_MS, executionWindowMs: 30_000,
+      reason: need.reason, details: need.details, createdAt: now, deadline: now + APPROVAL_WINDOW_MS, executionWindowMs: APPROVAL_EXECUTION_WINDOW_MS,
     })
     if (!opened.ok) return { kind: 'deny', reason: `guard approval unavailable: ${opened.error.message}` }
     const id = opened.value.request.id
@@ -139,7 +163,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       if (ctx.approval === undefined) outcome = 'unavailable'
       else outcome = await ctx.approval.request({
         agent: exec.agent, toolName: exec.name, ...(exec.callId === undefined ? {} : { callId: exec.callId }),
-        reason, signal,
+        reason: need.reason, displayReason: need.displayReason, signal,
       })
     } catch { outcome = 'unavailable' } finally { clearTimeout(timer) }
     const at = Date.now()
@@ -275,7 +299,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
         }
         if (!admitted(lease)) return DENIED
         const approval = approvalRequirement(lease, exec)
-        if (approval !== undefined && !approvedCalls.has(exec)) return 'managed approval required'
+        if (approval !== undefined && (approval.kind === 'deny' || !approvedCalls.has(exec))) return approval.kind === 'deny' ? approval.reason : 'managed approval required'
         if (webName !== undefined) return webCall(lease, lease.generation.state, exec, webName) ? undefined : WEB_DENIED
         if (exec.name === 'write' || exec.name === 'edit' || exec.name === 'grep' || exec.name === 'glob' || exec.name === 'bash') {
           return !exec.host && lease.pinned.includes(exec.name) && exec.definition === installed.get(exec.name)

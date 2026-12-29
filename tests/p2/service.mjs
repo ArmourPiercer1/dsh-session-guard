@@ -108,6 +108,14 @@ tools:
   writeFileSync(script, JSON.stringify({
     contextWindow: 100000,
     rules: [
+      { contains: 'P2S-READ-REESTABLISHED', responses: [
+        { tool: 'read', args: { file_path: allowedFile } },
+        { text: 'P2S read reestablished done' },
+      ] },
+      { contains: 'P2S-READ-CLOSED', responses: [
+        { tool: 'read', args: { file_path: allowedFile } },
+        { text: 'P2S read closed done' },
+      ] },
       { contains: 'P2S-READ-REVOKED', responses: [
         { tool: 'read', args: { file_path: allowedFile } },
         { text: 'P2S read revoked done' },
@@ -145,19 +153,6 @@ tools:
     await page.locator('[contenteditable="true"]').first().fill(text)
     await page.getByRole('button', { name: /Send message/i }).first().click()
   }
-  await send('P2S-HELLO')
-  const review = page.getByRole('button', { name: /Review permissions|查看权限/i })
-  await review.first().waitFor({ state: 'visible', timeout: 15_000 })
-  await review.first().click()
-  const confirm = page.getByRole('button', { name: /Confirm enable|确认启用/i })
-  await confirm.first().waitFor({ state: 'visible', timeout: 10_000 })
-  await confirm.first().click()
-  await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
-  check('p2s-policy-trusted', true, 'Guard policy confirmed')
-  const sessionBody = guardResponses.map(entry => entry.body).join('\n')
-  const sessionId = /"id":"(session-[^"]+)"/.exec(sessionBody)?.[1]
-  check('p2s-session-found', typeof sessionId === 'string', sessionId ?? sessionBody.slice(0, 300))
-
   const consumer = async payload => {
     const response = await page.evaluate(async payload => {
       const result = await fetch('/api/p2-consumer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
@@ -165,6 +160,29 @@ tools:
     }, payload)
     return response
   }
+  const selected = readJsonl(observerLog).find(entry => entry.event === 'preset-selected')?.sessionId
+  const untrusted = await (async () => {
+    const response = await page.evaluate(async payload => {
+      const result = await fetch('/api/p2-consumer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
+      return { status: result.status, body: await result.json() }
+    }, { action: 'establish', sessionId: selected, consumer: 'untrusted-probe', tools: ['read'] })
+    return response
+  })()
+  check('p2s-untrusted-session-refused', untrusted.body?.ok === false && untrusted.body.error?.code === 'UNAVAILABLE', JSON.stringify(untrusted.body))
+  await send('P2S-HELLO')
+  const review = page.getByRole('button', { name: /Review permissions|查看权限/i })
+  await review.first().waitFor({ state: 'visible', timeout: 15_000 })
+  await review.first().click()
+  const confirm = page.getByRole('button', { name: /Confirm enable|确认启用/i })
+  await confirm.first().waitFor({ state: 'visible', timeout: 10_000 })
+  await confirm.first().click()
+  const trusted = page.getByText(/^(Trusted|已信任)$/).first()
+  await trusted.waitFor({ state: 'visible', timeout: 10_000 })
+  check('p2s-policy-trusted', await trusted.isVisible(), 'Guard policy confirmed')
+  const sessionBody = guardResponses.map(entry => entry.body).join('\n')
+  const sessionId = /"id":"(session-[^"]+)"/.exec(sessionBody)?.[1]
+  check('p2s-session-found', typeof sessionId === 'string', sessionId ?? sessionBody.slice(0, 300))
+
   const caps = await consumer({ action: 'capabilities' })
   check('p2s-consumer-service-available', caps.status === 200 && caps.body?.ok === true && caps.body.value?.protocol?.major === 1 && caps.body.value.tools.includes('bash'), JSON.stringify(caps))
   const established = await consumer({ action: 'establish', sessionId, consumer: 'p2-test-consumer', tools: ['read'] })
@@ -197,12 +215,38 @@ tools:
   await page.getByText('P2S read revoked done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })
   const revokedObserver = readJsonl(observerLog)
   const revokedRead = revokedObserver.find(entry => entry.event === 'tool-result' && entry.sessionId === sessionId
-    && entry.tool === 'read' && entry.isError === true && /revoked|lease|denied/i.test(entry.text))
+    && entry.tool === 'read' && entry.isError === true && /session guard lease revoked/.test(entry.text))
   check('p2s-revoke-blocks-tools', revokedRead !== undefined, JSON.stringify(revokedRead))
+  const afterRevoke = await consumer({ action: 'establish', sessionId, consumer: 'p2-test-consumer', tools: ['read'] })
+  check('p2s-revoked-lease-blocks-reestablish', afterRevoke.body?.ok === false && afterRevoke.body.error?.code === 'CONFLICT', JSON.stringify(afterRevoke.body))
   const closed = await consumer({ action: 'close', leaseId })
   check('p2s-close', closed.body?.ok === true && closed.body.value.state === 'closed', JSON.stringify(closed.body))
   const closedAgain = await consumer({ action: 'close', leaseId })
   check('p2s-close-idempotent', closedAgain.body?.ok === true && closedAgain.body.value.state === 'closed', JSON.stringify(closedAgain.body))
+  // Re-arm the user Guard binding through the public status route, then prove
+  // the consumer lease still blocks new calls until a new lease is established.
+  const closedStatus = await page.evaluate(async id => {
+    const response = await fetch('/dsh-session-guard/status', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'id=' + encodeURIComponent(id),
+    })
+    return response.json()
+  }, sessionId)
+  await send('P2S-READ-CLOSED')
+  await page.getByText('P2S read closed done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })
+  const closedObserver = readJsonl(observerLog)
+  const closedRead = closedObserver.find(entry => entry.event === 'tool-result' && entry.sessionId === sessionId
+    && entry.tool === 'read' && entry.isError === true && /lease closed/i.test(entry.text))
+  check('p2s-close-blocks-tools', closedRead !== undefined, JSON.stringify({ closedStatus, closedRead }))
+  const reestablished = await consumer({ action: 'establish', sessionId, consumer: 'p2-test-consumer', tools: ['read'] })
+  const newLeaseId = reestablished.body?.value?.leaseId
+  check('p2s-close-allows-reestablish', reestablished.body?.ok === true && typeof newLeaseId === 'string' && newLeaseId !== leaseId, JSON.stringify(reestablished.body))
+  await send('P2S-READ-REESTABLISHED')
+  await page.getByText('P2S read reestablished done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })
+  const reObserver = readJsonl(observerLog)
+  const reRead = reObserver.find(entry => entry.event === 'tool-result' && entry.sessionId === sessionId
+    && entry.tool === 'read' && entry.isError === false && entry.text.includes('P2S_ALLOWED'))
+  check('p2s-reestablished-lease-restores-read', reRead !== undefined, JSON.stringify(reRead))
+  if (newLeaseId) await consumer({ action: 'close', leaseId: newLeaseId })
   const consumerLogRows = readJsonl(consumerLog)
   check('p2s-consumer-plugin-observed', consumerLogRows.filter(entry => entry.event === 'action').length >= 6, JSON.stringify(consumerLogRows.slice(-4)))
   await page.screenshot({ path: join(EVIDENCE, 'ui.png'), fullPage: true })

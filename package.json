@@ -24,7 +24,7 @@
     "p2:approval": "node --test tests/p2/approval.test.mjs",
     "p2:config": "node --test tests/p2/config-ask.test.mjs",
     "p2:gate": "node tests/p2/gate.mjs",
-    "p2:unit": "node --test tests/p2/approval.test.mjs tests/p2/config-ask.test.mjs",
+    "p2:unit": "node --test tests/p2/approval.test.mjs tests/p2/config-ask.test.mjs tests/p2/ask-support.test.mjs",
     "p2:verify": "npm run typecheck && npm run build && npm run p2:unit && npm run p1:ordinary && npm run p2:gate && npm run p2:service",
     "p2:service": "node tests/p2/service.mjs"
   },

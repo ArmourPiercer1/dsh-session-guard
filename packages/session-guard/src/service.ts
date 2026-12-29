@@ -70,8 +70,9 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
     const id = bySession.get(sessionId)
     if (id === undefined) return undefined
     const lease = leases.get(id)
-    if (lease === undefined || lease.state === 'closed') return undefined
+    if (lease === undefined) return undefined
     if (lease.state === 'revoked') return 'session guard lease revoked'
+    if (lease.state === 'closed') return 'session guard lease closed'
     if (lease.tools === undefined || lease.tools.includes(exec.name)) return undefined
     return `session guard lease does not include tool ${exec.name}`
   })
@@ -93,9 +94,11 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       if (request.tools !== undefined && tools === undefined) return fail('INVALID_REQUEST', 'tools must be a duplicate-free subset of supported Guard tools')
       const agent = host.agents.get(sessionId)
       if (agent === undefined) return fail('UNAVAILABLE', 'the host session is not registered')
-      try { activation.inspect(sessionId) } catch (error) {
+      let inspected
+      try { inspected = activation.inspect(sessionId) } catch (error) {
         return fail('UNAVAILABLE', `the session is not a Guard-managed session: ${error instanceof Error ? error.message : String(error)}`)
       }
+      if (!inspected.trusted) return fail('UNAVAILABLE', 'the Guard session is not trusted yet')
       const priorId = bySession.get(sessionId)
       if (priorId !== undefined) {
         const prior = leases.get(priorId)
@@ -144,7 +147,6 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       } catch (error) {
         return fail('UNAVAILABLE', `could not close Guard activation: ${error instanceof Error ? error.message : String(error)}`)
       }
-      if (bySession.get(record.sessionId) === record.leaseId) bySession.delete(record.sessionId)
       const next: LeaseRecord = { ...record, tools: [], state: 'closed', revision: record.revision + 1 }
       leases.set(record.leaseId, next)
       return { ok: true, value: view(next) }

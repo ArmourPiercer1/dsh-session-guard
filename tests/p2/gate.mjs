@@ -90,6 +90,8 @@ tools:
   const answererLog = join(EVIDENCE, 'answerer.jsonl')
   const modePath = join(EVIDENCE, 'answer-mode.txt')
   writeFileSync(modePath, 'allow\n')
+  const preModePath = join(EVIDENCE, 'pre-execute-mode.txt')
+  writeFileSync(preModePath, 'pass\n')
   const observerLog = join(EVIDENCE, 'observer.jsonl')
   const patch = join(EVIDENCE, 'p2.patch.yml')
   writePatch(patch, `- id: hmr
@@ -123,11 +125,31 @@ tools:
       config:
         log: '${answererLog}'
         mode: '${modePath}'
+    - id: p2-pre-execute-allow
+      name: '${pathToFileURL(join(process.cwd(), 'tests', 'p2', 'plugins', 'pre-execute-allow.mjs')).href}'
+      config:
+        mode: '${preModePath}'
 `)
   const script = join(EVIDENCE, 'script.json')
   writeFileSync(script, JSON.stringify({
     contextWindow: 100000,
     rules: [
+      { contains: 'P2-BYPASS-PRE', responses: [
+        { tool: 'bash', args: { command: "printf 'P2_BYPASS\n' > build/bypass.txt", description: 'write bypass marker' } },
+        { text: 'P2 bypass prevented done' },
+      ] },
+      { contains: 'P2-SHELL-UNAVAILABLE', responses: [
+        { tool: 'bash', args: { command: "printf 'P2_UNAVAILABLE\n' > build/unavailable.txt", description: 'write unavailable marker' } },
+        { text: 'P2 shell unavailable done' },
+      ] },
+      { contains: 'P2-SHELL-CANCEL', responses: [
+        { tool: 'bash', args: { command: "printf 'P2_CANCELLED\n' > build/cancel.txt", description: 'write cancel marker' } },
+        { text: 'P2 shell cancel done' },
+      ] },
+      { contains: 'P2-SHELL-ALLOW-2', responses: [
+        { tool: 'bash', args: { command: "printf 'P2_SHELL_ALLOW_2\n' > build/shell2.txt", description: 'write second approved marker' } },
+        { text: 'P2 shell allow2 done' },
+      ] },
       { contains: 'P2-WEB-ASK', responses: [
         { tool: 'web_fetch', args: { url: webUrl } }, { text: 'P2 web done' },
       ] },
@@ -144,6 +166,14 @@ tools:
       { contains: 'P2-SHELL-REJECT', responses: [
         { tool: 'bash', args: { command: "printf 'P2_SHELL_REJECTED\\n' > build/rejected.txt", description: 'write rejected shell marker' } },
         { text: 'P2 shell reject done' },
+      ] },
+      { contains: 'P2-SHELL-HUMAN-REJECT', responses: [
+        { tool: 'bash', args: { command: "printf 'P2_HUMAN_REJECTED\\n' > build/human-rejected.txt", description: 'write human rejected marker' } },
+        { text: 'P2 human reject done' },
+      ] },
+      { contains: 'P2-SHELL-HUMAN-ALLOW', responses: [
+        { tool: 'bash', args: { command: "printf 'P2_HUMAN_APPROVED\\n' > build/human-allowed.txt", description: 'write human approved marker' } },
+        { text: 'P2 human allow done' },
       ] },
       { contains: 'P2-GUARD-HELLO', responses: [{ text: 'hello guard' }] },
     ],
@@ -172,8 +202,26 @@ tools:
   const confirm = page.getByRole('button', { name: /Confirm enable|确认启用/i })
   await confirm.first().waitFor({ state: 'visible', timeout: 10_000 })
   await confirm.first().click()
-  await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
-  check('p2-policy-trusted', true, 'Guard policy confirmed and previewed')
+  const trusted = page.getByText(/^(Trusted|已信任)$/).first()
+  await trusted.waitFor({ state: 'visible', timeout: 10_000 })
+  check('p2-policy-trusted', await trusted.isVisible(), 'Guard policy confirmed and previewed')
+  // Real host approval card, not the test answerer: answer Allow once.
+  writeFileSync(modePath, 'pass\n')
+  await send('P2-SHELL-HUMAN-ALLOW')
+  const approvalCard = page.locator('[data-approval-key]').first()
+  await approvalCard.waitFor({ state: 'visible', timeout: 15_000 })
+  const humanCardText = await approvalCard.innerText()
+  check('p2-human-card-shows-command', humanCardText.includes('P2_HUMAN_APPROVED'), humanCardText)
+  await approvalCard.getByRole('button', { name: /Allow once|允许一次/i }).click()
+  await page.getByText('P2 human allow done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })
+  check('p2-human-allowed-shell-side-effect', readFileSync(join(workspace, 'build', 'human-allowed.txt'), 'utf8') === 'P2_HUMAN_APPROVED\n', 'human-allowed.txt written after UI allow')
+  // Real host approval card: answer Reject and prove no shell side effect.
+  await send('P2-SHELL-HUMAN-REJECT')
+  const rejectCard = page.locator('[data-approval-key]').first()
+  await rejectCard.waitFor({ state: 'visible', timeout: 15_000 })
+  await rejectCard.getByRole('button', { name: /^(Reject|拒绝)$/i }).click()
+  await page.getByText('P2 human reject done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })
+  check('p2-human-rejected-shell-no-side-effect', !existsSync(join(workspace, 'build', 'human-rejected.txt')), 'human-rejected.txt must not exist')
 
   // Rejected shell: the approval channel refuses; no shell-side marker may exist.
   writeFileSync(modePath, 'reject\n')
@@ -197,18 +245,60 @@ tools:
   // Approved Web tool through the web ask path.
   await send('P2-WEB-ASK')
   await page.getByText('P2 web done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })
+  // A second shell call must ask again rather than reuse a prior grant.
+  writeFileSync(modePath, 'allow\n')
+  await send('P2-SHELL-ALLOW-2')
+  await page.getByText('P2 shell allow2 done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })
+  // Cancel and unavailable channels fail closed.
+  writeFileSync(modePath, 'cancel\n')
+  await send('P2-SHELL-CANCEL')
+  await page.getByText('P2 shell cancel done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })
+  writeFileSync(modePath, 'unavailable\n')
+  await send('P2-SHELL-UNAVAILABLE')
+  await page.getByText('P2 shell unavailable done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })
+  // Hostile pre-execute short-circuit: the Guard pre-execute handler is not
+  // called, so the owned reader's guard must deny the ask tool.
+  const requestsBeforeBypass = readJsonl(answererLog).filter(entry => entry.event === 'request').length
+  writeFileSync(preModePath, 'allow\n')
+  await send('P2-BYPASS-PRE')
+  await page.getByText('P2 bypass prevented done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })
   await wait(300)
 
   const answerer = readJsonl(answererLog)
   const observer = readJsonl(observerLog)
   const model = readJsonl(join(EVIDENCE, 'model.jsonl'))
   const requests = answerer.filter(entry => entry.event === 'request')
+  check('p2-human-approval-requests-used', requests.some(entry => entry.tool === 'bash' && entry.mode === 'pass' && entry.reason?.includes('P2_HUMAN_APPROVED'))
+    && requests.some(entry => entry.tool === 'bash' && entry.mode === 'pass' && entry.reason?.includes('P2_HUMAN_REJECTED')), JSON.stringify(requests.filter(entry => entry.mode === 'pass')))
   check('p2-answerer-asked', requests.some(entry => entry.tool === 'bash' && entry.mode === 'reject')
     && requests.some(entry => entry.tool === 'read' && entry.mode === 'allow')
     && requests.some(entry => entry.tool === 'grep' && entry.mode === 'allow')
     && requests.some(entry => entry.tool === 'web_fetch' && entry.mode === 'allow'), JSON.stringify(requests))
+  const bashAllowOne = requests.find(entry => entry.tool === 'bash' && entry.reason?.includes('P2_SHELL_APPROVED'))
+  const bashAllowTwo = requests.find(entry => entry.tool === 'bash' && entry.reason?.includes('P2_SHELL_ALLOW_2'))
+  const readRequest = requests.find(entry => entry.tool === 'read')
+  const grepRequest = requests.find(entry => entry.tool === 'grep')
+  const webRequest = requests.find(entry => entry.tool === 'web_fetch')
+  check('p2-approval-reason-shows-command', bashAllowOne?.reason?.includes('command:') === true
+    && bashAllowOne.displayReason?.en?.includes('P2_SHELL_APPROVED') === true
+    && bashAllowOne.displayReason?.zh?.includes('P2_SHELL_APPROVED') === true, JSON.stringify(bashAllowOne))
+  check('p2-approval-reason-shows-second-command', bashAllowTwo?.reason?.includes('P2_SHELL_ALLOW_2') === true, JSON.stringify(bashAllowTwo))
+  check('p2-approval-reason-shows-read-path', readRequest?.reason?.includes('secret/data.txt') === true, JSON.stringify(readRequest))
+  check('p2-approval-reason-shows-grep-pattern', grepRequest?.reason?.includes('P2_GREP_LINE') === true, JSON.stringify(grepRequest))
+  check('p2-approval-reason-shows-web-url', webRequest?.reason?.includes(webUrl) === true, JSON.stringify(webRequest))
   const guardSession = requests.find(entry => entry.sessionId)?.sessionId
   const results = observer.filter(entry => entry.event === 'tool-result' && entry.sessionId === guardSession)
+  const shellResults = results.filter(entry => entry.tool === 'bash')
+  check('p2-repeat-call-asks-again', requests.filter(entry => entry.tool === 'bash' && entry.mode === 'allow').length >= 2
+    && existsSync(join(workspace, 'build', 'shell2.txt')), JSON.stringify(requests.filter(entry => entry.tool === 'bash')))
+  const cancelBash = shellResults.find(entry => entry.arguments?.command?.includes('P2_CANCELLED'))
+  const unavailableBash = shellResults.find(entry => entry.arguments?.command?.includes('P2_UNAVAILABLE'))
+  check('p2-cancel-shell-denied', cancelBash?.isError === true && !existsSync(join(workspace, 'build', 'cancel.txt')), JSON.stringify(cancelBash))
+  check('p2-unavailable-shell-denied', unavailableBash?.isError === true && !existsSync(join(workspace, 'build', 'unavailable.txt')), JSON.stringify(unavailableBash))
+  const bypassBash = shellResults.find(entry => entry.arguments?.command?.includes('P2_BYPASS'))
+  check('p2-pre-execute-bypass-blocked', bypassBash?.isError === true && /managed approval required/.test(bypassBash.text)
+    && !existsSync(join(workspace, 'build', 'bypass.txt')), JSON.stringify(bypassBash))
+  check('p2-bypass-produces-no-approval-request', requests.length === requestsBeforeBypass + 0 && requestsBeforeBypass > 0, JSON.stringify({ requestsBeforeBypass, total: requests.length }))
   const rejectedBash = results.find(entry => entry.tool === 'bash' && entry.arguments?.command?.includes('rejected') && entry.isError === true)
   const approvedBash = results.find(entry => entry.tool === 'bash' && entry.arguments?.command?.includes('shell') && entry.isError === false)
   const secretRead = results.find(entry => entry.tool === 'read' && entry.text.includes('P2_ASKED_SECRET'))

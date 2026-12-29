@@ -62,6 +62,22 @@ tools:
     assert.match(preview.text, /执行：需要批准/)
     assert.match(preview.text, /Web：需要批准/)
     assert.doesNotMatch(preview.text, /不支持审批/)
+    // A hard-protected path may be mentioned in ask rules but can never be
+    // approved; the preview must not claim it is approvable.
+    const withProtected = await newHome('p2-ask-protected')
+    for (const dir of ['allowed', 'secret', '.dsh-guard']) mkdirSync(join(withProtected, dir))
+    writeFileSync(join(withProtected, '.dsh-guard', 'policy.yaml'), `version: 1
+sandboxBackend: landlock
+tools:
+  read:
+    read:
+      allow: [allowed]
+      ask: [secret, .dsh-guard]
+`)
+    const protectedConfig = readConfig(context(withProtected), caps)
+    const protectedPreview = previewConfig(protectedConfig, { bwrap: true, unshare: true })
+    assert.match(protectedPreview.text, /需批准读取：.*secret/)
+    assert.doesNotMatch(protectedPreview.text, /需批准读取：.*\.dsh-guard/)
   })
 
   await t.test('unsupported ask effects and ambiguous lists are refused at config time', async () => {

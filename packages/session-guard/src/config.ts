@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from 'node:fs'
 import { parseDocument } from 'yaml'
-import { canonicalPath, compilePolicy, coversPath } from '@dsh-session-guard/policy'
+import { canonicalPath, compilePolicy, coversPath, supportsAsk } from '@dsh-session-guard/policy'
 import type { Backend, Capability, Context, PathRule, Rules, Snapshot, ToolPolicy, Verdict } from '@dsh-session-guard/policy'
 
 const MAX_POLICY_BYTES = 4096
@@ -25,14 +25,11 @@ export type GuardConfig = Readonly<{
 
 type RuleDraft = { read?: PathRule; write?: PathRule; execute?: Verdict; web?: Verdict }
 
-// A registered tool advertises ask support through this closed table. A policy
-// that asks for an effect the tool's pre-execute gate cannot inspect is refused
-// before it reaches a preview or trust record.
-const ASK_SUPPORTED: Readonly<Record<string, readonly ('read' | 'write' | 'execute' | 'web')[]>> = Object.freeze({
-  read: ['read'], write: ['write'], edit: ['read', 'write'],
-  grep: ['execute'], glob: ['execute'], bash: ['execute'],
-  web_search: ['web'], web_fetch: ['web'],
-})
+// Ask support is a shared policy-level table, so the config parser and the
+// adapter's pre-execute mapping cannot drift into a silent allow.
+function askSupported(tool: string, effect: 'read' | 'write' | 'execute' | 'web'): boolean {
+  return supportsAsk(tool, effect)
+}
 type SelectedRule = Readonly<{ name: string; capability: Capability; rules: RuleDraft }>
 type StatIdentity = Readonly<{ dev: bigint; ino: bigint; mode: bigint; nlink: bigint; size: bigint; ctimeNs: bigint; mtimeNs: bigint }>
 type SourceRead = Readonly<{ rootId: string; sourceId: string; digest: string; source: string; text: string }>
@@ -167,10 +164,6 @@ function parseRule(value: unknown, tool: string, effect: 'read' | 'write', works
   }
   if (seen.deny.size > 0) for (const path of seen.ask) if (seen.deny.has(path)) fail(`${field}.deny`, 'do not list one path as both deny and ask')
   return parsed
-}
-
-function askSupported(tool: string, effect: 'read' | 'write' | 'execute' | 'web'): boolean {
-  return ASK_SUPPORTED[tool]?.includes(effect) === true
 }
 
 function parseSwitch(value: unknown, field: string, allowAsk: boolean): Verdict {
@@ -352,6 +345,7 @@ export function readConfig(context: Context, registry: readonly Capability[]): G
   assertRepresentable(backend, compiled.value, selected)
   const body = compilePolicy({ context: frozenContext, backend, capabilities: selected.map(item => item.capability), tools: relaxedTools(tools) })
   if (!body.ok) fail('policy', 'use only supported effects and valid static rules for registered tools')
+  assertRepresentable(backend, body.value, selected)
   return Object.freeze({
     context: frozenContext, rootId: source.rootId, sourceId: source.sourceId, digest: source.digest,
     snapshot: compiled.value, bodySnapshot: body.value, source: source.source, tools: Object.freeze([...names]),

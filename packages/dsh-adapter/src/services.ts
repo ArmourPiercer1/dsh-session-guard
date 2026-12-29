@@ -18,7 +18,9 @@ export type WorkspaceRoot = Readonly<{ path:string; sessionIds:readonly string[]
 export type WorkspaceRegistry = Readonly<{ list():readonly WorkspaceRoot[] }>
 export type ApprovalHost = Readonly<{
   request(request: {
-    agent: Agent; toolName: string; callId?: string; reason?: string; signal?: AbortSignal
+    agent: Agent; toolName: string; callId?: string; reason?: string
+    displayReason?: Readonly<{ en: string; readonly [locale: string]: string }>
+    signal?: AbortSignal
   }): Promise<'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'>
 }>
 

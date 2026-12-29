@@ -30,8 +30,10 @@ function resolve(config: GuardConfig): readonly Resolved[] {
     if (!tool) continue
     const read = regions(tool.read)
     const write = regions(tool.write)
-    const askRead = sorted(tool.template.read?.ask)
-    const askWrite = sorted(tool.template.write?.ask)
+    const askUnlessProtected = (effect: 'read' | 'write', paths: readonly string[]) => paths.filter(path =>
+      decide(config.snapshot, { context: config.context, key: tool.capability.key, effects: [{ effect, target: path }] }).verdict === 'ask')
+    const askRead = askUnlessProtected('read', sorted(tool.template.read?.ask))
+    const askWrite = askUnlessProtected('write', sorted(tool.template.write?.ask))
     result.push(Object.freeze({ name, tool, read, write, askRead, askWrite, execute: effective(config, tool, 'execute'), web: effective(config, tool, 'web') }))
   }
   return result

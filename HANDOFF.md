@@ -75,9 +75,8 @@
 - 边界：P3 引擎尚未接入 P2 ask/用户路由和普通会话面板（P4）；用户接管在 P3 通过服务 owner fetch 通道验证，真实交互 UI 留 P4；Officer 预设未绑定时会被 Guard 拒绝所有工具并追加只读，但是否在用户预设选择器隐藏留 P4；短 bash 默认禁用（只读 shell 的网络/凭据边界未证明）；同一父会话当前只允许一个 active Officer 请求；技能目录/压缩阈值来自 Guard 插件配置（profile patch），P4 做预期修订的持久化设置；同进程受信服务，不做远程认证。复审残余非阻塞：单行≤500 的 reason/uncertainties 仍可能复述允许资料的短凭据/片段（P4 展示脱敏）；activation 返回前按父会话暂挂的窗口；dispose 超时/失败、父 dispose/卸载重载、P4 决策元数据、默认技能 catalog 可见性待补；Guard 当前仅支持 DSH Web profile。
 - 接手：P3 已通过本地 `p3:verify`、独立复审（`.artifacts/research/review-p3.md` 和 `review-p3-followup.md`）与 CI 并已合入 main；按 plan 进入 P4。
 
-## 2026-12-30　P4 普通会话权限面板（起点）
+## 2026-12-30　P4 普通会话权限面板（进行中）
 
-- 分支 `p4/ordinary`，从 P3 合并提交 `e82774b` 起；工作树 `.artifacts/worktrees/p4-ordinary`。尚未开 PR、尚无产品代码改动，只做了 P3 合入与 P4 接手记录。
-- 目标范围（docs/plan.md:43）：右侧「会话权限控制」面板、配置差异确认与持久修改、预期 revision 并发保存、普通会话的用户审批，以及 P2 ask 到 Officer 的路由、Officer 进度与移交。C 与 P2 已验证；P3 `guardOfficer` 与 `sessionGuard` 服务已合入 main。
-- 关键既有入口：`packages/session-guard/src/routes.ts` 的 status/preview/commit 信任流程与 owner fetch 路由；`packages/session-guard/src/index.ts` 的 `conversation.input.dock` 面板和 `guardClient`；P0 C 的右侧栏 `sidebarRightTabs`/`sidebar.right.pane.tab`/`conversation.view` 注册样例在 `tests/p0/webbundle/client.js`；P3 `guardOfficer` 服务在 `packages/officer`。
-- 待设计/验证的硬点：初始无 policy.yaml 的创建；候选策略在“确认后写入”前的预检/差异展示；会话级与工作区级保存的边界，避免其他会话未经确认自动扩权；依赖 trust store 全局工作区 key 的现状；Officer ask 路由（哪些 ask 由 Officer 处理、allowedPaths/skills 从何而来）及进度/接管 UI。下一步先做权限详情/差异 API 与面板，再接持久保存和 Officer UI。
+- 分支 `p4/ordinary`，从 P3 合并提交 `e82774b` 起；工作树 `.artifacts/worktrees/p4-ordinary`。尚未开 PR，不视为 P4 完成。
+- 首个增量：`trust.details()`/激活 `details`/`GuardHostActivation.details`，owner 路由 `/dsh-session-guard/details`，既有面板在 Trusted 状态显示当前生效权限预览与 revision；`tests/p1/ordinary.mjs` 增加 2 项断言（当前 23 项）。已做 `npm run build`、P1/P2 单测与 P1 ordinary。
+- P4 仍待完成：右侧栏 `sidebarRightTabs` 权限面板（当前仍为 input dock）、初始配置创建与权限编辑、候选预检/差异/确认后写入、工作区级保存的受影响会话与并发/预期 revision 冲突、会话级与工作区级保存区分、P2 ask 到 Officer 路由及进度/真实接管 UI、完整 Firefox 回归与独立审查。详见 `docs/p4/permission-panel.md`。下一步从持久保存的预检/版本冲突 API 和右栏面板切入。

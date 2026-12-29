@@ -168,6 +168,12 @@ tools:
   await confirm.first().click()
   await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
   check('p1-policy-trusted', true, 'Guard confirmed the real policy preview')
+  const effective = page.getByText(/当前生效权限|Effective permissions/i).first()
+  await effective.waitFor({ state: 'visible', timeout: 10_000 })
+  check('p1-effective-permissions-visible', await effective.isVisible(), 'Guard panel shows trusted effective permissions')
+  const revision = page.getByText(/修订 1|Revision 1/i).first()
+  await revision.waitFor({ state: 'visible', timeout: 10_000 })
+  check('p1-effective-revision-visible', await revision.isVisible(), 'Guard panel shows the trusted config revision')
 
   await sendPrompt('P1-GUARD-READ')
   await page.getByText('P1 guard done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })

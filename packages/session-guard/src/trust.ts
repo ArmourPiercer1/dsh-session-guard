@@ -18,6 +18,7 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
   confirm(challenge: Challenge): void
   cancel(): void
   current(): GuardConfig
+  details(): Readonly<{ revision: number; preview: string; digest: string }>
   bind<Args extends unknown[], Result>(call: (...args: Args) => Result): (...args: Args) => Result
   close(): void
 }> {
@@ -97,6 +98,13 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
     if (state.revision !== running.revision) return suspend(new Error("guard trust revision changed; reload required"))
     return running.config
   }
+  const detailsNow = (): Readonly<{ revision: number; preview: string; digest: string }> => {
+    currentNow()
+    const running = active
+    if (running === undefined) throw new Error('guard session is not active; begin an explicit reload')
+    const preview = previewConfig(running.config, sandbox?.())
+    return Object.freeze({ revision: running.revision, preview: preview.text, digest: preview.digest })
+  }
   const closeNow = (): void => {
     if (closed) return
     const running = active
@@ -116,6 +124,7 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
     confirm: (challenge: Challenge) => run(() => confirmNow(challenge)),
     cancel: () => run(cancelNow),
     current: () => run(currentNow),
+    details: () => run(detailsNow),
     // Capture one activation. A stale callback must not stop or borrow a later session.
     bind<Args extends unknown[], Result>(call: (...args: Args) => Result) {
       const lease = run(() => { currentNow(); return active })

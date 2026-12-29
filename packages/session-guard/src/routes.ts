@@ -1,5 +1,7 @@
 import type { Registration } from '@dsh-session-guard/dsh-adapter'
+import { randomBytes } from 'node:crypto'
 import type { Challenge } from './trust.ts'
+import { PolicyConflict, readPolicyDocument, writePolicyDocument, type PolicyVersion } from './config.ts'
 import { PreviewAvailabilityError } from './preview.ts'
 
 export type ReviewPort = Pick<Registration, 'id' | 'owns' | 'ready'> & Readonly<{
@@ -33,9 +35,10 @@ type GuardRouteAction = 'enable' | 'reload'
 type GuardRouteObservation = 'paused' | 'needs-review' | 'changed'
 type GuardRouteState = 'hidden' | 'trusted' | GuardRouteObservation
 type GuardRouteStatus = Readonly<{ state: GuardRouteState; reason?: string }>
-type GuardRouteKind = 'status' | 'preview' | 'details' | 'commit' | 'candidate'
+type GuardRouteKind = 'status' | 'preview' | 'details' | 'commit' | 'candidate' | 'policy' | 'policy-save'
 type GuardRouteBinding = Readonly<{ agent: GuardRouteAgent; root: string }>
 type GuardRoutePending = Readonly<{ peer: GuardRoutePeer; page: symbol; agent: GuardRouteAgent; root: string; challenge: GuardRouteChallenge; action: GuardRouteAction }>
+type GuardRoutePolicyPending = Readonly<{ peer: GuardRoutePeer; page: symbol; agent: GuardRouteAgent; root: string; token: string; expected: PolicyVersion; content: string; digest: string; expires: number }>
 type GuardRouteRecord = { agent: GuardRouteAgent; root: string; everTrusted: boolean; digest: string | undefined; observation: GuardRouteObservation | undefined }
 type GuardRoutePatch = { everTrusted?: boolean; digest?: string | undefined; observation?: GuardRouteObservation | undefined }
 type GuardRouteHandler = (form: URLSearchParams, id: string, peer: GuardRoutePeer, res: GuardRouteResponse) => void
@@ -43,6 +46,7 @@ type GuardRouteHandler = (form: URLSearchParams, id: string, peer: GuardRoutePee
 export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort): void {
   const limit = 256
   const pending = new Map<string, GuardRoutePending>()
+  const policyPending = new Map<string, GuardRoutePolicyPending>()
   const records = new Map<string, GuardRouteRecord>()
   let pages = new WeakMap<GuardRoutePeer, symbol>()
   const attempt = <T>(action: () => T, fallback: T): T => { try { return action() } catch { return fallback } }
@@ -176,13 +180,14 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort):
     const track = (value: unknown): void => { if (typeof value === 'function') releases.push(value as () => void) }
     const cleanup = (): void => {
       for (const release of releases.splice(0).reverse()) { try { release() } catch {} }
-      pending.clear(); records.clear(); pages = new WeakMap<GuardRoutePeer, symbol>()
+      pending.clear(); policyPending.clear(); records.clear(); pages = new WeakMap<GuardRoutePeer, symbol>()
     }
     try {
       track(host.on('webserver/index-inject', (_rows, peer) => {
         if (typeof peer !== 'object' || peer === null) return
         const key = peer as GuardRoutePeer; pages.set(key, Symbol())
         for (const [id, ticket] of pending) if (ticket.peer === key) pending.delete(id)
+        for (const [id, ticket] of policyPending) if (ticket.peer === key) policyPending.delete(id)
       }))
       const route = (path: string, kind: GuardRouteKind, navigation: boolean, handle: GuardRouteHandler, options?: Readonly<{ keys?: string; maxBytes?: number }>): void => {
         const keys = options?.keys ?? (kind === 'commit' ? 'id,challenge,action' : 'id')
@@ -236,19 +241,60 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort):
           return send(res, 200, { id, outcome: 'details', trustRevision: details.trustRevision, preview: details.preview, digest: details.digest })
         } catch (error) { return send(res, 200, { id, outcome: 'unavailable', reason: message(error) }) }
       })
-      route('/dsh-session-guard/policy-candidate', 'candidate', false, (form, id, _peer, res) => {
+      route('/dsh-session-guard/policy', 'policy', false, (_form, id, _peer, res) => {
         const live = binding(id)
         if (!live) { forget(id); return send(res, 403, { id, outcome: 'unavailable' }) }
-        const content = form.get('content')
+        try {
+          const document = readPolicyDocument(live.root)
+          return send(res, 200, { id, outcome: 'policy', exists: document.exists,
+            ...(document.exists ? { content: document.content, digest: document.digest } : {}) })
+        } catch (error) { return send(res, 200, { id, outcome: 'unavailable', reason: message(error) }) }
+      })
+      route('/dsh-session-guard/policy-candidate', 'candidate', false, (form, id, peer, res) => {
+        const live = binding(id)
+        if (!live) { forget(id); return send(res, 403, { id, outcome: 'unavailable' }) }
+        const content = form.get('content'), expectedDigest = form.get('expectedDigest') ?? ''
         if (typeof content !== 'string' || content.length === 0) return send(res, 200, { id, outcome: 'invalid', reason: 'provide a nonempty policy candidate' })
+        if (expectedDigest !== '' && !/^[0-9a-f]{64}$/.test(expectedDigest)) return send(res, 200, { id, outcome: 'invalid', reason: 'provide the current policy digest or an empty digest for a missing policy' })
+        let current
+        try { current = readPolicyDocument(live.root) } catch (error) { return send(res, 200, { id, outcome: 'unavailable', reason: message(error) }) }
+        const currentDigest = current.exists ? current.digest ?? '' : ''
+        if (currentDigest !== expectedDigest) return send(res, 200, { id, outcome: 'stale', current: { exists: current.exists, digest: currentDigest } })
         try {
           const candidate = activation.validatePolicy(id, content)
-          return send(res, 200, { id, outcome: 'candidate', preview: candidate.preview, previewDigest: candidate.previewDigest, configDigest: candidate.configDigest, revision: candidate.revision })
+          const token = randomBytes(32).toString('hex'), expires = Date.now() + 300_000
+          put(policyPending, id, { peer, page: pageFor(peer), agent: live.agent, root: live.root, token, expected: { exists: current.exists, digest: current.digest }, content, digest: candidate.configDigest, expires })
+          return send(res, 200, { id, outcome: 'candidate', challenge: token, preview: candidate.preview, previewDigest: candidate.previewDigest,
+            configDigest: candidate.configDigest, revision: candidate.revision, expires, current: { exists: current.exists, digest: currentDigest } })
         } catch (error) {
           if (error instanceof PreviewAvailabilityError) return send(res, 200, { id, outcome: 'unavailable', reason: message(error) })
           return send(res, 200, { id, outcome: 'invalid', reason: message(error) })
         }
-      }, { keys: 'id,content', maxBytes: 16_384 })
+      }, { keys: 'id,content,expectedDigest', maxBytes: 16_384 })
+      route('/dsh-session-guard/policy-save', 'policy-save', false, (form, id, peer, res) => {
+        const live = binding(id)
+        if (!live) { forget(id); return send(res, 403, { id, outcome: 'unavailable' }) }
+        const token = form.get('challenge'), ticket = policyPending.get(id)
+        if (!ticket || ticket.peer !== peer || ticket.page !== pageFor(peer) || ticket.agent !== live.agent ||
+            ticket.root !== live.root || ticket.expires <= Date.now() || typeof token !== 'string' || ticket.token !== token) {
+          if (ticket && ticket.expires <= Date.now()) policyPending.delete(id)
+          return send(res, 200, { id, outcome: 'invalid' })
+        }
+        policyPending.delete(id)
+        try {
+          const document = writePolicyDocument(live.root, ticket.expected, ticket.content)
+          pending.delete(id); cancel(id)
+          return send(res, 200, { id, outcome: 'saved', exists: document.exists, digest: document.digest })
+        } catch (error) {
+          pending.delete(id); cancel(id)
+          if (error instanceof PolicyConflict) {
+            let current = { exists: false, digest: '' }
+            try { const latest = readPolicyDocument(live.root); current = { exists: latest.exists, digest: latest.exists ? latest.digest ?? '' : '' } } catch {}
+            return send(res, 200, { id, outcome: 'stale', current })
+          }
+          return send(res, 200, { id, outcome: 'unavailable', reason: message(error) })
+        }
+      }, { keys: 'id,challenge', maxBytes: 1024 })
       route('/dsh-session-guard/commit', 'commit', true, (form, id, peer, res) => {
         const live = binding(id)
         if (!live) { forget(id); return send(res, 403, { outcome: 'invalid' }) }

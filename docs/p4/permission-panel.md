@@ -22,37 +22,32 @@ P4 目标：在 C 与 P2 已验收的基础上接入右侧「会话权限控制�
 
 F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误来源/GET/多余 field/trusted 后 c=None 不泄露 preview、details 不应影响 pending/records。F6/F4 测试残余和 200-unavailable 真实用例列为后续 P4 补测。
 
-## P4b 候选预检基础（进行中）
+## P4b 策略读取、候选预检与 CAS 保存（进行中）
 
-- `readConfigCandidate(context, registry, text)` 是纯候选解析器：校验工作区、策略语法与可表示性，计算候选内容 SHA-256，使用 `pending:<digest>` 虚拟 sourceId，不写盘、不进入 trust store；即使 `.dsh-guard/policy.yaml` 不存在也可校验候选（工作区必须真实存在）。
-- `GuardActivation.validatePolicy(content)` / `GuardHostActivation.validatePolicy(sessionId, content)` 与 owner 路由 `POST /dsh-session-guard/policy-candidate` **只接收字段 `id,content`**，返回候选生效权限预览、`previewDigest`（包含虚拟 sourceId，不能作写入 CAS）、`configDigest`（候选内容 SHA-256，可供后续保存校验）、策略 revision。该路由仍只允许 owner page、同源；**不接收 `expectedDigest`，不生成或存储一次性 challenge，不写盘、不确认 trust**。`validatePolicy` 经 `GuardHostActivation.validatePolicy` 的 `ensure()` 可能创建/回收 activation 条目，因此不是零副作用的查询；`readConfigCandidate` 本身是纯解析。
-- 已在 `tests/p1/guard/config.test.ts` 增加候选解析/不同规则/候选不得进入 trust 的断言，在 `tests/p1/ordinary.mjs` 增加真实宿主候选有效、无效、不同规则、不写盘和未绑定 403 断言（P1 ordinary 当前 **31 项**）。候选路由的 bwrap 不可用使用独立 `PreviewAvailabilityError` 映射为 `unavailable`，不再误报为策略无效。
-- 尚未完成写入：没有 `expectedDigest`/CAS、没有一次性 challenge 存储或 save route、没有 policy read/写入、没有 UI 编辑器/差异展示，候选也不检查 `.dsh-guard`/`policy.yaml` 的符号链接/硬链接。下一次 P4b 增量先完成 policy read、source 形状检查、内容 CAS、challenge 校验、确认后写入和对应 Firefox 测试，再接编辑面板和右侧栏。`previewDigest` 不可作为写入 CAS；保存必须使用 `configDigest`/真实文件 digest。`createGuardTrust` 的 `fresh()` 已拒绝 `sourceId` 以 `pending:` 开头的候选配置，避免候选进入 trust store。
-
-### P4b 候选预检独立审查
-
-`.artifacts/research/review-p4b.md`（worktree 与主仓副本）结论：残余 Blocker 0，候选预检增量可保留并继续 P4b。已修/记录：
-
-- H1：文档/PR 原先误称路由接收 `expectedDigest`、生成一次性 challenge；已改为实际的 `id,content`、无 CAS/challenge、无写入。
-- H2：候选 `previewDigest` 含虚拟 sourceId，不能作写入 CAS；返回字段已明确 `previewDigest` 与内容 `configDigest`，后续保存必须用 `configDigest`/真实文件 digest。
-- H3：`createGuardTrust` 拒绝 `sourceId: pending:*`，加测试防止候选配置进入 trust store。
-- M1：bwrap 不可用以 `PreviewAvailabilityError` 映射为 `unavailable`，不误报策略无效。
-- M3：候选测试增加不同规则、不写盘、未信任/未绑定路由、候选不得信任等断言；P1 ordinary 31 项。
-- M4：文档明确 `validatePolicy` 经 `ensure()` 可能创建/回收 activation 条目，不是零副作用查询。
-- M2（source 形状/符号链接）与真正写入/CAS/challenge/UI/trust scope/ask→Officer 留待下一增量；保存实现前必须先补。
+- `readConfigCandidate` 是纯候选解析器：校验工作区、策略语法和可表示性，使用 `pending:<digest>` 虚拟 sourceId；不写盘、不进入 trust store。即使 `.dsh-guard/policy.yaml` 不存在也可校验候选。
+- `readPolicyDocument` / `writePolicyDocument` 对 `.dsh-guard`、`policy.yaml` 做真实目录/普通文件/硬链接/符号链接检查；写入用同目录临时文件、fsync 和 rename，`.dsh-guard` 以 0700 创建、文件 0600；若当前文件版本与 `expected` 不一致抛 `PolicyConflict`。初始缺失时可创建 `.dsh-guard` 和 `policy.yaml`。
+- Owner 路由：
+  - `POST /dsh-session-guard/policy` 读取当前策略文件（`exists/content/digest`）；不可读/source 形状错误返回 `unavailable`。
+  - `POST /dsh-session-guard/policy-candidate` 只接收 `id,content,expectedDigest`；读取并校验当前文件版本后，若与 `expectedDigest`（缺失文件用空串）不符返回 `stale`；否则通过 `validatePolicy` 生成候选权限预览，返回 `preview`、`previewDigest`、内容 `configDigest`、policy revision、`current` 和一次性 `challenge`/`expires`。challenge 绑定 owner peer、页面、session/workspace 和当前版本；不写盘、不确认 trust。
+  - `POST /dsh-session-guard/policy-save` 只接收 `id,challenge`，校验 challenge 绑定和过期后，先用 `writePolicyDocument` C API 校验当前版本再写入；成功后返回 `saved`，并取消旧 trust pending/当前绑定，**不自动信任**；版本冲突返回 `stale`，token 失效/重放返回 `invalid`。UI 必须在保存后重新走 preview/commit 确认。
+- `validatePolicy` 经 `ensure()` 可能创建/回收 activation 条目，不是零副作用；`readConfigCandidate` 纯解析。`previewDigest` 包含虚拟 sourceId，不用作写入 CAS；保存使用内容 `configDigest`/真实文件 digest。`createGuardTrust` 的 `fresh()` 拒绝 `sourceId: pending:*`。
+- bwrap 不可用映射为 `unavailable`，不误报为策略无效。
+- 测试：`tests/p1/guard/config.test.ts` 覆盖候选规则变化、缺失文件、候选不得进入 trust、policy 读写/冲突/初始创建；`tests/p1/ordinary.mjs` 覆盖 policy read、候选有效/无效/不同规则/不写盘/未绑定/过期版本、CAS save 冲突、成功写入、一次性 token 重放和 source symlink 拒绝。P1 ordinary 当前 **37 项**通过。
+- 独立审查 `.artifacts/research/review-p4b.md`（针对候选预检基础）结论残余 Blocker 0；H1 已纠正（随后 candidate 增加 `expectedDigest`/challenge 和 save 路由），H2/H3 已设门禁，M1/M2/M3/M4 已修/记录。新增的 policy read/save 尚未经过独立审查。
 
 ## 审查指出的 P4 High 设计前置项（尚未实现）
 
 1. 信任作用域：当前 `(user, root, preset)` 全局行使同工作区新会话可自动继承确认。P4 需要明确“仅本会话”与“保存到工作区”的信任/生效边界，避免其他会话未经确认扩权；最小方案是 per-activation 内存会话记录 + workspace 持久行 + 显式 scope，如需持久会话/审计则升级 trust schema 与迁移。
-2. 候选预检/写入：P4b 已有纯候选解析/预览，但写入仍未实现；preview digest 绑定 sourceId（inode/ctime），写入后必变，不能拿旧 challenge 做“写入即确认”。仍需候选 source 形状检查、内容 CAS、一次性 token、符号链接安全写、明确确认/写入顺序的测试。当前没有写入 API。
+2. 候选预检/写入：P4b 已有候选预检、内容 CAS、一次性 token、source 形状检查和符号链接安全写；仍需由独立审查验证新增 save API，并补 UI/差异/明确确认后写入与初始创建的真实 Firefox 流程。previewDigest 绑定 sourceId，写入后必变，不能拿旧 challenge 做“写入即确认”。
 3. ask→Officer 接线：P2 的 ApprovalBroker 仍是 createReader 局部对象，宿主 approval 通道不携带稳定 ask 元数据；需要 AskCenter/adapter 接线和稳定 envelope（askId/parent/workspace/policyRevision/trustRevision/actor），并在用户预配置后才允许 Officer 的 allow-once。人类审批仍保留宿主的 Approval 卡片。
 
 ## 尚未完成
 
 - 右侧栏 `sidebarRightTabs` 入口和权限面板（当前面板仍是 `conversation.input.dock` 中的既有 Guard 组件）。
-- 权限编辑/初始 `.dsh-guard/policy.yaml` 创建；候选策略预检、权限差异展示、明确确认后写入；工作区级保存对受影响会话的提示，以及避免其他会话未经确认扩权。
+- 权限编辑/初始 `.dsh-guard/policy.yaml` 创建；权限差异展示、明确的保存 UI/确认、保存后 trust 复查；工作区级保存对受影响会话的提示，以及避免其他会话未经确认扩权。
 - 会话级 vs 工作区级的持久修改区分、保存的预期 revision/版本冲突、失败重确认与重启后的行为。
 - P2 ask 到 Officer 的用户路由、进度、证据/不确定性展示、真实接管按钮；`guardOfficer` 服务已由 P3 合入但尚未接入普通会话审批。
+- 新增 policy read/save/CAS 的独立审查；当前未完成 P4。
 - 完整 P4 真实 Firefox 回归与独立审查/CI；当前只做 P3 合入与 P4 首增量的开口，不能视为 P4 完成。
 
 ## 既有事实与接口

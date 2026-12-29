@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 
 import { join } from 'node:path'
 import { decide, type Capability, type Context, type Effect } from '@dsh-session-guard/policy'
 import { openSession } from '../../../packages/execution/src/session.ts'
-import { readConfig, readConfigCandidate, type GuardConfig } from '../../../packages/session-guard/src/config.ts'
+import { PolicyConflict, readConfig, readConfigCandidate, readPolicyDocument, writePolicyDocument, type GuardConfig } from '../../../packages/session-guard/src/config.ts'
 import { previewConfig } from '../../../packages/session-guard/src/preview.ts'
 import { createGuardTrust, type Challenge } from '../../../packages/session-guard/src/trust.ts'
 import { newHome } from '../support/home.mjs'
@@ -197,4 +197,14 @@ tools:
   refused(() => restarted.confirm(expiring))
   t.mock.timers.reset()
   assert.equal(restartedStops, 1); refused(() => restarted.current()); restarted.close()
+  const document = readPolicyDocument(workspace)
+  assert.equal(document.exists, true); assert.equal(document.content, policyYaml); assert.ok(document.digest)
+  assert.throws(() => writePolicyDocument(workspace, { exists: true, digest: '0'.repeat(64) }, changedYaml), PolicyConflict)
+  const written = writePolicyDocument(workspace, { exists: true, digest: document.digest }, changedYaml)
+  assert.equal(written.exists, true); assert.equal(readPolicyDocument(workspace).content, changedYaml)
+  assert.throws(() => writePolicyDocument(workspace, { exists: false }, policyYaml), PolicyConflict)
+  const empty = await newHome('guard-policy-file')
+  assert.equal(readPolicyDocument(empty).exists, false)
+  assert.equal(writePolicyDocument(empty, { exists: false }, policyYaml).exists, true)
+  assert.equal(readPolicyDocument(empty).content, policyYaml)
 })

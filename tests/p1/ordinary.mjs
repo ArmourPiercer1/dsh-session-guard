@@ -4,7 +4,7 @@
 // workspace policy, and exercise controlled read/bash against real files.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { HOST_BIN } from '../p0/lib/host.mjs'
@@ -195,38 +195,55 @@ tools:
   }, 'session-unknown')
   check('p1-details-rejects-unbound-session', unbound === 403, `status=${unbound}`)
   const policyBeforeCandidate = readFileSync(policyFile, 'utf8')
-  const candidate = await page.evaluate(async ({ id, content }) => {
-    const response = await fetch('/dsh-session-guard/policy-candidate', {
+  const currentPolicyDigest = hash(policyFile)
+  const policyRead = await page.evaluate(async id => {
+    const response = await fetch('/dsh-session-guard/policy', {
       method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ id, content }).toString(),
-    })
-    return { status: response.status, body: await response.json() }
-  }, { id: details?.id, content: readFileSync(policyFile, 'utf8') })
-  check('p1-policy-candidate-valid', candidate.status === 200 && candidate.body?.outcome === 'candidate' && candidate.body?.preview?.includes('已选工具：bash、grep、read'), JSON.stringify(candidate))
-  const invalidCandidate = await page.evaluate(async id => {
-    const response = await fetch('/dsh-session-guard/policy-candidate', {
-      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ id, content: 'version: 1\ntools: {\n' }).toString(),
+      body: new URLSearchParams({ id }).toString(),
     })
     return { status: response.status, body: await response.json() }
   }, details?.id)
-  check('p1-policy-candidate-invalid', invalidCandidate.status === 200 && invalidCandidate.body?.outcome === 'invalid' && /field policy/.test(invalidCandidate.body?.reason ?? ''), JSON.stringify(invalidCandidate))
-  const changedCandidate = await page.evaluate(async ({ id, content }) => {
+  check('p1-policy-read', policyRead.status === 200 && policyRead.body?.outcome === 'policy' && policyRead.body?.exists === true && policyRead.body?.content === policyBeforeCandidate && policyRead.body?.digest === currentPolicyDigest, JSON.stringify(policyRead))
+  const candidate = await page.evaluate(async ({ id, content, expectedDigest }) => {
     const response = await fetch('/dsh-session-guard/policy-candidate', {
       method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ id, content }).toString(),
+      body: new URLSearchParams({ id, content, expectedDigest }).toString(),
     })
     return { status: response.status, body: await response.json() }
-  }, { id: details?.id, content: 'version: 1\ntools: {}\n' })
-  check('p1-policy-candidate-changed', changedCandidate.status === 200 && changedCandidate.body?.outcome === 'candidate' && changedCandidate.body?.preview?.includes('已选工具：无'), JSON.stringify(changedCandidate))
-  check('p1-policy-candidate-does-not-write', readFileSync(policyFile, 'utf8') === policyBeforeCandidate, 'candidate preview left policy.yaml untouched')
-  const unboundCandidate = await page.evaluate(async id => {
+  }, { id: details?.id, content: readFileSync(policyFile, 'utf8'), expectedDigest: currentPolicyDigest })
+  check('p1-policy-candidate-valid', candidate.status === 200 && candidate.body?.outcome === 'candidate' && typeof candidate.body?.challenge === 'string' && candidate.body?.preview?.includes('已选工具：bash、grep、read'), JSON.stringify(candidate))
+  const invalidCandidate = await page.evaluate(async ({ id, expectedDigest }) => {
     const response = await fetch('/dsh-session-guard/policy-candidate', {
       method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ id, content: 'version: 1\ntools: {}\n' }).toString(),
+      body: new URLSearchParams({ id, content: 'version: 1\ntools: {\n', expectedDigest }).toString(),
+    })
+    return { status: response.status, body: await response.json() }
+  }, { id: details?.id, expectedDigest: currentPolicyDigest })
+  check('p1-policy-candidate-invalid', invalidCandidate.status === 200 && invalidCandidate.body?.outcome === 'invalid' && /field policy/.test(invalidCandidate.body?.reason ?? ''), JSON.stringify(invalidCandidate))
+  const changedCandidate = await page.evaluate(async ({ id, content, expectedDigest }) => {
+    const response = await fetch('/dsh-session-guard/policy-candidate', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id, content, expectedDigest }).toString(),
+    })
+    return { status: response.status, body: await response.json() }
+  }, { id: details?.id, content: 'version: 1\ntools: {}\n', expectedDigest: currentPolicyDigest })
+  check('p1-policy-candidate-changed', changedCandidate.status === 200 && changedCandidate.body?.outcome === 'candidate' && typeof changedCandidate.body?.challenge === 'string' && changedCandidate.body?.preview?.includes('已选工具：无'), JSON.stringify(changedCandidate))
+  const staleCandidate = await page.evaluate(async ({ id, content, expectedDigest }) => {
+    const response = await fetch('/dsh-session-guard/policy-candidate', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id, content, expectedDigest }).toString(),
+    })
+    return { status: response.status, body: await response.json() }
+  }, { id: details?.id, content: 'version: 1\ntools: {}\n', expectedDigest: '0'.repeat(64) })
+  check('p1-policy-candidate-stale', staleCandidate.status === 200 && staleCandidate.body?.outcome === 'stale' && staleCandidate.body?.current?.exists === true, JSON.stringify(staleCandidate))
+  check('p1-policy-candidate-does-not-write', readFileSync(policyFile, 'utf8') === policyBeforeCandidate, 'candidate preview left policy.yaml untouched')
+  const unboundCandidate = await page.evaluate(async ({ id, expectedDigest }) => {
+    const response = await fetch('/dsh-session-guard/policy-candidate', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id, content: 'version: 1\ntools: {}\n', expectedDigest }).toString(),
     })
     return response.status
-  }, 'session-unknown')
+  }, { id: 'session-unknown', expectedDigest: currentPolicyDigest })
   check('p1-policy-candidate-rejects-unbound-session', unboundCandidate === 403, `status=${unboundCandidate}`)
 
   await sendPrompt('P1-GUARD-READ')
@@ -257,7 +274,53 @@ tools:
   check('p1-unconfigured-tools-hidden', lastTools.includes('read') && lastTools.includes('bash') && lastTools.includes('grep')
     && !lastTools.includes('write') && !lastTools.includes('edit') && !lastTools.includes('plugin_manager') && !lastTools.includes('subagent') && !lastTools.includes('web_fetch'), JSON.stringify(lastTools))
   check('p1-guard-status-trusted', guardResponses.some(entry => entry.body.includes('"state":"trusted"')), JSON.stringify(guardResponses.slice(-3)))
+
+  const concurrentPolicy = policyBeforeCandidate + '# external concurrent edit\n'
+  writeFileSync(policyFile, concurrentPolicy)
+  const staleSave = await page.evaluate(async ({ id, challenge }) => {
+    const response = await fetch('/dsh-session-guard/policy-save', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id, challenge }).toString(),
+    })
+    return { status: response.status, body: await response.json() }
+  }, { id: details?.id, challenge: changedCandidate.body?.challenge })
+  check('p1-policy-save-stale', staleSave.status === 200 && staleSave.body?.outcome === 'stale' && readFileSync(policyFile, 'utf8') === concurrentPolicy, JSON.stringify(staleSave))
+  writeFileSync(policyFile, policyBeforeCandidate)
+  const saveCandidate = await page.evaluate(async ({ id, content, expectedDigest }) => {
+    const response = await fetch('/dsh-session-guard/policy-candidate', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id, content, expectedDigest }).toString(),
+    })
+    return { status: response.status, body: await response.json() }
+  }, { id: details?.id, content: 'version: 1\ntools: {}\n', expectedDigest: hash(policyFile) })
+  const saved = await page.evaluate(async ({ id, challenge }) => {
+    const response = await fetch('/dsh-session-guard/policy-save', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id, challenge }).toString(),
+    })
+    return { status: response.status, body: await response.json() }
+  }, { id: details?.id, challenge: saveCandidate.body?.challenge })
+  const savedPolicy = 'version: 1\ntools: {}\n'
+  check('p1-policy-save-cas', saved.status === 200 && saved.body?.outcome === 'saved' && saved.body?.digest === hash(policyFile) && readFileSync(policyFile, 'utf8') === savedPolicy, JSON.stringify(saved))
+  const replay = await page.evaluate(async ({ id, challenge }) => {
+    const response = await fetch('/dsh-session-guard/policy-save', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id, challenge }).toString(),
+    })
+    return { status: response.status, body: await response.json() }
+  }, { id: details?.id, challenge: saveCandidate.body?.challenge })
+  check('p1-policy-save-one-time', replay.status === 200 && replay.body?.outcome === 'invalid', JSON.stringify(replay))
   await page.screenshot({ path: join(EVIDENCE, 'ui.png'), fullPage: true })
+  renameSync(join(workspace, '.dsh-guard'), join(workspace, '.guard-data-p4'))
+  symlinkSync(join(workspace, '.guard-data-p4'), join(workspace, '.dsh-guard'), 'dir')
+  const linkedPolicy = await page.evaluate(async id => {
+    const response = await fetch('/dsh-session-guard/policy', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id }).toString(),
+    })
+    return { status: response.status, body: await response.json() }
+  }, details?.id)
+  check('p1-policy-source-symlink-rejected', linkedPolicy.status === 200 && linkedPolicy.body?.outcome === 'unavailable' && /symlink/i.test(linkedPolicy.body?.reason ?? ''), JSON.stringify(linkedPolicy))
 } catch (error) {
   check('p1-fatal', false, error?.stack ?? String(error))
 } finally {

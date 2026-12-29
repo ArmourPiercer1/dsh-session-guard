@@ -48,10 +48,11 @@ Node v24.21.0 低于该包的 engines 声明；本次全部实验仍正常完成
 4. **唯一执行接入与失联封闭**：受管 preset 的工具插件 `inject` Guard 服务。Guard 服务卸载时依赖
    插件自动卸载，受控工具消失；在途调用因关闭标志失败，后续步骤没有原生工具可退回。Guard 缺席时
    会话创建直接失败（`waiting for p0Guard`），而不是降级到原生工具。
-5. **审批与子会话（接口调研，尚未跑通 B 验收）**：`ctx.approval` 的 `ask` 在无 answerer 时返回
-   `unavailable` 并拒绝；没有内置超时，只有 `signal` 取消。子会话的审批被宿主固定为 `never`，sandbox
-   只继承父级显式 override，父级 `danger-full-access` 会扩子会话写范围；子会话可用 in-process `spawn`
-   申请独立 preset，`fork`/外部后端拒绝。
+5. **审批与子会话（B 已实测）**：`ctx.approval` 的 `ask` 在无 answerer 时返回 `unavailable` 并拒绝；
+   没有内置超时，只有 `signal` 取消。子会话的审批被宿主固定为 `never`，sandbox 只继承父级显式 override，
+   父级 `danger-full-access` 会复制到子会话；Guard 必须在子会话首步前写入 `read-only` 才能关闭继承。
+   子会话可用 in-process `spawn` 申请独立 preset 和 `outputSchema`，`fork`/外部后端拒绝；结构化结果
+   由宿主校验。见[实验 B](experiment-b.md)。
 6. **原生 sandbox 只约束写入**：0.3.0-rc.1 不承诺读取、网络、凭据或宿主 socket 隔离。因此 A 的
    “grep 读某目录、bash 不能读同目录”不能靠修改宿主原生配置实现；Guard 必须自己持有受控执行工具，
    用公开的 preset/工具注册服务替换受控工具。A 已用真实文件读取和真实子进程验证这条接入路径；
@@ -60,8 +61,9 @@ Node v24.21.0 低于该包的 engines 声明；本次全部实验仍正常完成
 ## 尚未证明（不在本轮 PR 声明范围）
 
 - 面向普通会话的 Web 面板、审批卡片与人类管理通道（C）尚未完成真实浏览器验收。
-- Officer 的独立只读子会话、压缩、结构化结果和销毁（B）尚未完成验收；网络/凭据隔离需要 Guard 不挂
-  危险能力或替换执行器，公开宿主 sandbox 不提供。
+- Officer 的独立只读子会话、压缩、结构化结果和销毁在 B 已通过接口验收（见[实验 B](experiment-b.md)）；
+  但受约束短进程、OS 级网络/凭据隔离和真实人类接管通道仍待 P1/P2/C。公开宿主 sandbox 只约束写入，
+  不能提供这些边界。
 - 不装 Guard 的原生 Team 行为（D）待下一次实验；本仓未导入 Team 源码、构建产物或数据库。
 - P0 的 Guard 是测试垫片，只证明公开接口和生命周期；产品策略、Approval 状态机与执行后端没有在此
   实现。阶段 PR 不发布插件，不修改 Team。

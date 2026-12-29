@@ -10,7 +10,7 @@
 
 ## 下一步
 
-依次读[体验](docs/product.md)、[架构](docs/architecture.md)和[计划](docs/plan.md)。P0 实验 A、B、C、D 已通过并合入 main；P1 基线（PR #7）、P2 服务/审批（PR #8，merge `18852dc`）和 P3 只读 Officer（PR #9，merge `e82774b`）已合入 main。下一项是 P4 普通会话权限面板与持久修改；当前阶段不发布产品。
+依次读[体验](docs/product.md)、[架构](docs/architecture.md)和[计划](docs/plan.md)。P0 实验 A、B、C、D 已通过并合入 main；P1 基线（PR #7）、P2 服务/审批（PR #8，merge `18852dc`）和 P3 只读 Officer（PR #9，merge `e82774b`）已合入 main。下一项是 P4 普通会话权限面板与持久修改（[PR #10](https://github.com/ArmourPiercer1/dsh-session-guard/pull/10)，草稿）；当前阶段不发布产品。
 
 每轮交接在此追加 PR、提交、验证命令、证据与未解决项。机器生成日志留在忽略目录。
 
@@ -77,6 +77,6 @@
 
 ## 2026-12-30　P4 普通会话权限面板（进行中）
 
-- 分支 `p4/ordinary`，从 P3 合并提交 `e82774b` 起；工作树 `.artifacts/worktrees/p4-ordinary`。尚未开 PR，不视为 P4 完成。
+- 分支 `p4/ordinary`，草稿 [PR #10](https://github.com/ArmourPiercer1/dsh-session-guard/pull/10)，从 P3 合并提交 `e82774b` 起；工作树 `.artifacts/worktrees/p4-ordinary`。不视为 P4 完成。
 - 首个增量：`trust.details()`/激活 `details`/`GuardHostActivation.details`，owner 路由 `/dsh-session-guard/details`，既有面板在 Trusted 状态显示当前生效权限预览与 revision；`tests/p1/ordinary.mjs` 增加 2 项断言（当前 23 项）。已做 `npm run build`、P1/P2 单测与 P1 ordinary。
 - P4 仍待完成：右侧栏 `sidebarRightTabs` 权限面板（当前仍为 input dock）、初始配置创建与权限编辑、候选预检/差异/确认后写入、工作区级保存的受影响会话与并发/预期 revision 冲突、会话级与工作区级保存区分、P2 ask 到 Officer 路由及进度/真实接管 UI、完整 Firefox 回归与独立审查。详见 `docs/p4/permission-panel.md`。下一步从持久保存的预检/版本冲突 API 和右栏面板切入。

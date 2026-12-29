@@ -206,19 +206,19 @@ await scenario('policy-guard-first', (world, entry) => policyScenario(world, 'a1
 
 await scenario('revoke', async (world) => {
   const prefix = 'a2'
-  const patch = patchText(world, EVIDENCE, prefix, { toolDelay: 800 })
+  const patch = patchText(world, EVIDENCE, prefix, { toolDelay: 0 })
   let fired = false
   const onNotification = message => {
     if (message.method !== 'session.event') return
     const event = message.params?.event
-    if (event?.type === 'tool/call' && event.data?.name === 'grep' && !fired) {
+    if (event?.type === 'tool/result' && !fired) {
       fired = true
       writeFileSync(world.trigger, 'revoke')
     }
   }
   const result = await runSdk({
     world, evidence: EVIDENCE, patchPath: patch.patchPath, scenario: prefix, label: 'p1',
-    responses: [{ tool: 'grep', args: ALLOWED }, { tool: 'grep', args: ALLOWED }, { text: 'finished' }],
+    responses: [{ tool: 'grep', args: ALLOWED }, { tool: 'grep', args: ALLOWED, delayMs: 500 }, { text: 'finished' }],
     sessionId: `session-p0-${prefix}`, onNotification,
   })
   checkCleanRun(prefix, result)

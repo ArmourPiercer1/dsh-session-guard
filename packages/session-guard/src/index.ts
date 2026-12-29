@@ -224,7 +224,7 @@ function makeEntry(
     const token = ++epoch
     confirmed = config
     const binding: GuardBinding = Object.freeze({
-      context: config.context, snapshot: config.snapshot, key: READ_KEY, service: SERVICE, web: WEB_KEYS,
+      context: config.context, snapshot: config.bodySnapshot, approvalSnapshot: config.snapshot, key: READ_KEY, service: SERVICE, web: WEB_KEYS,
       current: () => token === epoch && acquired && current(false),
     })
     let resolved = false
@@ -407,7 +407,7 @@ export async function activateGuard(host: Host, deps: GuardActivationDeps, exist
   })
 }
 
-export const inject = ['loader', 'fs', 'agentPresets', 'agents', 'tools', 'workspaceRegistry', 'webServer', 'deviceHub', 'web']
+export const inject = ['loader', 'fs', 'agentPresets', 'agents', 'tools', 'approval', 'workspaceRegistry', 'webServer', 'deviceHub', 'web']
 type Lifecycle = { on(event: 'dispose', release: () => unknown): unknown }
 const active = new WeakMap<Lifecycle, symbol>()
 

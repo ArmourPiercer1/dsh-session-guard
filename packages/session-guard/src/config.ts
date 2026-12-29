@@ -2,24 +2,37 @@ import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from 'node:fs'
 import { parseDocument } from 'yaml'
 import { canonicalPath, compilePolicy, coversPath } from '@dsh-session-guard/policy'
-import type { Backend, Capability, Context, PathRule, Rules, Snapshot, ToolPolicy } from '@dsh-session-guard/policy'
+import type { Backend, Capability, Context, PathRule, Rules, Snapshot, ToolPolicy, Verdict } from '@dsh-session-guard/policy'
 
 const MAX_POLICY_BYTES = 4096
 const POLICY_DIR = '.dsh-guard'
 const POLICY_FILE = 'policy.yaml'
 const LAUNCH_TOOLS = new Set(['grep', 'glob', 'bash'])
 const TOP_KEYS = new Set(['version', 'sandboxBackend', 'tools'])
-const TOOL_KEYS = new Set(['read', 'write', 'web'])
-const PATH_KEYS = new Set(['allow', 'deny', 'default'])
+const TOOL_KEYS = new Set(['read', 'write', 'web', 'execute'])
+const PATH_KEYS = new Set(['allow', 'deny', 'ask', 'default'])
 const PROTECTED: PathRule = { allow: ['.'], deny: [POLICY_DIR], default: 'deny' }
 const DENY_PATHS: PathRule = { default: 'deny' }
 
 export type GuardConfig = Readonly<{
   context: Context; rootId: string; sourceId: string; digest: string
-  snapshot: Snapshot; source: string; tools: readonly string[]
+  /** Policy with ask rules; used for preview and approval evaluation. */
+  snapshot: Snapshot
+  /** The same policy with ask paths/effects relaxed to allow for controlled execution. */
+  bodySnapshot: Snapshot
+  source: string; tools: readonly string[]
 }>
 
-type RuleDraft = { read?: PathRule; write?: PathRule; execute?: 'allow' | 'deny'; web?: 'allow' | 'deny' }
+type RuleDraft = { read?: PathRule; write?: PathRule; execute?: Verdict; web?: Verdict }
+
+// A registered tool advertises ask support through this closed table. A policy
+// that asks for an effect the tool's pre-execute gate cannot inspect is refused
+// before it reaches a preview or trust record.
+const ASK_SUPPORTED: Readonly<Record<string, readonly ('read' | 'write' | 'execute' | 'web')[]>> = Object.freeze({
+  read: ['read'], write: ['write'], edit: ['read', 'write'],
+  grep: ['execute'], glob: ['execute'], bash: ['execute'],
+  web_search: ['web'], web_fetch: ['web'],
+})
 type SelectedRule = Readonly<{ name: string; capability: Capability; rules: RuleDraft }>
 type StatIdentity = Readonly<{ dev: bigint; ino: bigint; mode: bigint; nlink: bigint; size: bigint; ctimeNs: bigint; mtimeNs: bigint }>
 type SourceRead = Readonly<{ rootId: string; sourceId: string; digest: string; source: string; text: string }>
@@ -125,12 +138,12 @@ function parsePolicy(text: string): ReadonlyMap<unknown, unknown> {
 
 function parseRule(value: unknown, tool: string, effect: 'read' | 'write', workspace: string): PathRule {
   const field = `policy.tools.${tool}.${effect}`
-  if (!(value instanceof Map)) fail(field, 'use a mapping with allow and deny path lists')
-  onlyKeys(value, PATH_KEYS, field, 'use only allow, deny, and default: deny')
-  if (value.has('default') && value.get('default') !== 'deny') fail(`${field}.default`, 'use deny; approval is not supported')
-  const parsed: { allow?: readonly string[]; deny?: readonly string[]; default: 'deny' } = { default: 'deny' }
-  const seen = { allow: new Set<string>(), deny: new Set<string>() }
-  for (const key of ['allow', 'deny'] as const) {
+  if (!(value instanceof Map)) fail(field, 'use a mapping with allow, ask, and deny path lists')
+  onlyKeys(value, PATH_KEYS, field, 'use only allow, ask, deny, and default: deny')
+  if (value.has('default') && value.get('default') !== 'deny') fail(`${field}.default`, 'use deny, ask paths, or approval is not supported as a default')
+  const parsed: { allow?: readonly string[]; ask?: readonly string[]; deny?: readonly string[]; default: 'deny' } = { default: 'deny' }
+  const seen = { allow: new Set<string>(), ask: new Set<string>(), deny: new Set<string>() }
+  for (const key of ['allow', 'ask', 'deny'] as const) {
     if (!value.has(key)) continue
     const input = value.get(key)
     if (!Array.isArray(input)) fail(`${field}.${key}`, 'provide a list of workspace paths')
@@ -148,29 +161,52 @@ function parseRule(value: unknown, tool: string, effect: 'read' | 'write', works
     }
     parsed[key] = paths
   }
-  for (const path of seen.allow) if (seen.deny.has(path)) fail(`${field}.deny`, 'do not list one path as both allow and deny')
+  for (const first of ['allow', 'ask'] as const) for (const second of ['allow', 'ask', 'deny'] as const) {
+    if (first === second || second === 'allow' && first === 'ask') continue
+    for (const path of seen[first]) if (seen[second].has(path)) fail(`${field}.${second}`, `do not list one path as both ${first} and ${second}`)
+  }
+  if (seen.deny.size > 0) for (const path of seen.ask) if (seen.deny.has(path)) fail(`${field}.deny`, 'do not list one path as both deny and ask')
   return parsed
+}
+
+function askSupported(tool: string, effect: 'read' | 'write' | 'execute' | 'web'): boolean {
+  return ASK_SUPPORTED[tool]?.includes(effect) === true
+}
+
+function parseSwitch(value: unknown, field: string, allowAsk: boolean): Verdict {
+  if (value !== 'allow' && value !== 'ask' && value !== 'deny') fail(field, 'use allow, ask, or deny')
+  if (value === 'ask' && !allowAsk) fail(field, 'approval is not supported for this tool effect')
+  return value
 }
 
 function rulesFor(value: unknown, tool: string, capability: Capability, workspace: string): RuleDraft {
   const field = `policy.tools.${tool}`
-  if (!(value instanceof Map)) fail(field, 'use a mapping of read, write, and web rules')
-  onlyKeys(value, TOOL_KEYS, field, 'use only read, write, and web; execution is derived from launch tools')
+  if (!(value instanceof Map)) fail(field, 'use a mapping of read, write, execute, and web rules')
+  onlyKeys(value, TOOL_KEYS, field, 'use only read, write, execute, and web; execution is derived from launch tools')
   const rules: RuleDraft = {}
   for (const effect of ['read', 'write'] as const) {
     if (!capability.effects.includes(effect)) {
       if (value.has(effect)) fail(`${field}.${effect}`, 'use only effects declared by the registered capability')
       continue
     }
-    rules[effect] = value.has(effect) ? parseRule(value.get(effect), tool, effect, workspace) : DENY_PATHS
+    const parsed = value.has(effect) ? parseRule(value.get(effect), tool, effect, workspace) : DENY_PATHS
+    if ((parsed.ask?.length ?? 0) > 0 && !askSupported(tool, effect)) fail(`${field}.${effect}.ask`, 'approval is not supported for this tool effect')
+    rules[effect] = parsed
   }
   if (value.has('web') && !capability.effects.includes('web')) fail(`${field}.web`, 'use web only on a registered web capability')
   if (capability.effects.includes('web')) {
-    const web = value.get('web')
-    if (value.has('web') && web !== 'allow' && web !== 'deny') fail(`${field}.web`, 'use allow or deny; approval is not supported')
-    rules.web = web === 'allow' ? 'allow' : 'deny'
+    const web = value.has('web') ? parseSwitch(value.get('web'), `${field}.web`, askSupported(tool, 'web')) : 'deny'
+    rules.web = web
   }
-  if (capability.effects.includes('execute')) rules.execute = LAUNCH_TOOLS.has(tool) ? 'allow' : 'deny'
+  if (value.has('execute') && !capability.effects.includes('execute')) fail(`${field}.execute`, 'use execute only on a registered executable capability')
+  if (capability.effects.includes('execute')) {
+    if (LAUNCH_TOOLS.has(tool)) {
+      rules.execute = value.has('execute') ? parseSwitch(value.get('execute'), `${field}.execute`, askSupported(tool, 'execute')) : 'allow'
+    } else {
+      if (value.has('execute') && value.get('execute') !== 'deny') fail(`${field}.execute`, 'execution is not launchable for this tool')
+      rules.execute = 'deny'
+    }
+  }
   return rules
 }
 
@@ -266,6 +302,22 @@ function assertRepresentable(backend: Backend, snapshot: Snapshot, selected: rea
   }
 }
 
+function relaxRules(rules: Rules): Rules {
+  const path = (rule: PathRule | undefined): PathRule | undefined => rule === undefined ? undefined : {
+    ...rule, allow: [...(rule.allow ?? []), ...(rule.ask ?? [])], ask: [],
+  }
+  return {
+    ...(rules.read === undefined ? {} : { read: path(rules.read) }),
+    ...(rules.write === undefined ? {} : { write: path(rules.write) }),
+    ...(rules.execute === undefined ? {} : { execute: rules.execute === 'ask' ? 'allow' : rules.execute }),
+    ...(rules.web === undefined ? {} : { web: rules.web === 'ask' ? 'allow' : rules.web }),
+  }
+}
+
+function relaxedTools(tools: readonly ToolPolicy[]): readonly ToolPolicy[] {
+  return tools.map(tool => Object.freeze({ ...tool, template: Object.freeze(relaxRules(tool.template)) }))
+}
+
 export function readConfig(context: Context, registry: readonly Capability[]): GuardConfig {
   const frozenContext = freezeContext(context)
   const workspace = frozenContext.workspace
@@ -298,8 +350,10 @@ export function readConfig(context: Context, registry: readonly Capability[]): G
   const compiled = compilePolicy({ context: frozenContext, backend, capabilities: selected.map(item => item.capability), tools })
   if (!compiled.ok) fail('policy', 'use only supported effects and valid static rules for registered tools')
   assertRepresentable(backend, compiled.value, selected)
+  const body = compilePolicy({ context: frozenContext, backend, capabilities: selected.map(item => item.capability), tools: relaxedTools(tools) })
+  if (!body.ok) fail('policy', 'use only supported effects and valid static rules for registered tools')
   return Object.freeze({
     context: frozenContext, rootId: source.rootId, sourceId: source.sourceId, digest: source.digest,
-    snapshot: compiled.value, source: source.source, tools: Object.freeze([...names]),
+    snapshot: compiled.value, bodySnapshot: body.value, source: source.source, tools: Object.freeze([...names]),
   })
 }

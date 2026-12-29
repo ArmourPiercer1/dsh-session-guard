@@ -65,11 +65,9 @@ function rules(raw: ToolPolicy['template'] | ToolPolicy['instance'], context: Co
     if (action === 'read' || action === 'write') {
       requireValue(value && typeof value === 'object', 'invalid ' + action + ' rule')
       const rule = compilePaths(value, context.workspace)
-      requireValue(!rule.ask.length && rule.default !== 'ask', 'ask not supported for ordinary ' + action)
       normalized[action] = rule
     } else {
       requireValue(value === 'allow' || value === 'ask' || value === 'deny', 'invalid ' + action + ' switch')
-      requireValue(value !== 'ask', 'ask not supported for ordinary ' + action)
       normalized[action] = value
     }
   }

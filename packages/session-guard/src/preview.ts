@@ -5,7 +5,7 @@ import type { GuardConfig } from './config.ts'
 
 type GuardTool = Snapshot['tools'][number]
 type RegionKey = readonly [string, readonly string[]]
-type Resolved = Readonly<{ name: string; tool: GuardTool; read: readonly RegionKey[]; write: readonly RegionKey[]; execute: Verdict | null; web: Verdict | null }>
+type Resolved = Readonly<{ name: string; tool: GuardTool; read: readonly RegionKey[]; write: readonly RegionKey[]; askRead: readonly string[]; askWrite: readonly string[]; execute: Verdict | null; web: Verdict | null }>
 export type SandboxAvailability = Readonly<{ bwrap: boolean; unshare: boolean }>
 const cmp = (left: string, right: string): number => left < right ? -1 : left > right ? 1 : 0
 function regions(list: readonly Region[]): readonly RegionKey[] {
@@ -16,7 +16,7 @@ const sorted = (values: readonly string[] | undefined): readonly string[] => val
 const listed = (values: readonly string[] | undefined): string => { const value = sorted(values); return value.length > 0 ? value.join('、') : '无' }
 const regionText = ([root, except]: RegionKey): string => except.length > 0 ? `${root}（排除 ${except.join('、')}）` : root
 const regionsText = (label: string, list: readonly RegionKey[]): string => list.length > 0 ? `${label}：${list.map(regionText).join('；')}` : `${label}：拒绝`
-const verdictText = (verdict: Verdict | null): string => verdict === 'allow' ? '允许' : verdict === 'ask' ? '拒绝（不支持审批）' : '拒绝'
+const verdictText = (verdict: Verdict | null): string => verdict === 'allow' ? '允许' : verdict === 'ask' ? '需要批准' : '拒绝'
 function effective(config: GuardConfig, tool: GuardTool, effect: 'execute' | 'web'): Verdict | null {
   if (!tool.capability.effects.includes(effect)) return null
   return decide(config.snapshot, { context: config.context, key: tool.capability.key, effects: [{ effect }] }).verdict
@@ -30,7 +30,9 @@ function resolve(config: GuardConfig): readonly Resolved[] {
     if (!tool) continue
     const read = regions(tool.read)
     const write = regions(tool.write)
-    result.push(Object.freeze({ name, tool, read, write, execute: effective(config, tool, 'execute'), web: effective(config, tool, 'web') }))
+    const askRead = sorted(tool.template.read?.ask)
+    const askWrite = sorted(tool.template.write?.ask)
+    result.push(Object.freeze({ name, tool, read, write, askRead, askWrite, execute: effective(config, tool, 'execute'), web: effective(config, tool, 'web') }))
   }
   return result
 }
@@ -54,10 +56,12 @@ export function previewConfig(config: GuardConfig, availability?: SandboxAvailab
   if (availability !== undefined) assertAvailable(config, availability)
   const tools = resolve(config)
   const guardDir = config.source.endsWith('/policy.yaml') ? config.source.slice(0, -'/policy.yaml'.length) : config.source
-  const permissions = tools.map(({ name, tool, read, write, execute, web }) => {
+  const permissions = tools.map(({ name, tool, read, write, askRead, askWrite, execute, web }) => {
     const parts: string[] = []
     if (tool.capability.effects.includes('read')) parts.push(regionsText('读取', read))
+    if (askRead.length > 0) parts.push(`需批准读取：${askRead.join('、')}`)
     if (tool.capability.effects.includes('write')) parts.push(regionsText('写入', write))
+    if (askWrite.length > 0) parts.push(`需批准写入：${askWrite.join('、')}`)
     if (execute !== null) parts.push(`执行：${verdictText(execute)}`)
     if (web !== null) parts.push(`Web：${verdictText(web)}`)
     return `- ${name}：${parts.length > 0 ? parts.join('；') : '全部效果：拒绝'}`
@@ -82,8 +86,8 @@ export function previewConfig(config: GuardConfig, availability?: SandboxAvailab
     '',
     '限制',
     `- 强制保护：读取与写入 ${guardDir} 及其子树一律拒绝，任何 allow 都不能覆盖。`,
-    '- 工作区外读写一律拒绝；普通会话仅支持静态 allow/deny，不支持 ask。',
-    '- Web 仅按已选 Web 工具的 allow/deny 生效，不限制其他进程、终端或模型网络。', '- 执行权限仅由已选 grep、bash 的实际能力推导；能力缺失或未选择时拒绝。',
+    '- 工作区外读写一律拒绝；标为“需批准”的路径或执行由用户在单次调用前批准。',
+    '- Web 仅按已选 Web 工具的 allow/ask/deny 生效，不限制其他进程、终端或模型网络。', '- 执行权限仅由已选 grep、bash 的实际能力推导；能力缺失或未选择时拒绝。',
     '- 本预览只描述当前配置与依赖，不代替执行层对身份、版本和真实对象的实时核验。',
   ]
   const payload = JSON.stringify([
@@ -91,11 +95,11 @@ export function previewConfig(config: GuardConfig, availability?: SandboxAvailab
     config.rootId, config.source,
     config.sourceId, config.digest,
     config.snapshot.backend, guardDir,
-    tools.map(({ name, tool, read, write, execute, web }) => [
+    tools.map(({ name, tool, read, write, askRead, askWrite, execute, web }) => [
       name, tool.capability.key.source, tool.capability.key.owner, tool.capability.key.name, tool.capability.service, tool.capability.executor,
       [...tool.capability.effects].toSorted(cmp),
       tool.capability.runtime ? [sorted(tool.capability.runtime.read), sorted(tool.capability.runtime.write)] : null,
-      read, write, execute, web,
+      read, write, askRead, askWrite, execute, web,
     ]),
   ])
   const digest = createHash('sha256').update(payload ?? '').digest('hex')

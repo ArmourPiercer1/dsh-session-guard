@@ -38,11 +38,11 @@ export function webKey(map: unknown, name: WebName): Binding['key'] | undefined 
   return key as unknown as Binding['key']
 }
 export function freezeBinding(source: Binding): Binding {
-  const key = source.key, current = source.current, sourceWeb: unknown = source.web
+  const key = source.key, current = source.current, sourceWeb: unknown = source.web, approvalSnapshot = source.approvalSnapshot
   if (current !== undefined && typeof current !== 'function') refuse()
   const copiedKey = Object.freeze({ source: key.source, owner: key.owner, name: key.name })
   const copy: Binding = {
-    context: source.context, snapshot: source.snapshot, key: copiedKey, service: source.service,
+    context: source.context, snapshot: source.snapshot, ...(approvalSnapshot === undefined ? {} : { approvalSnapshot }), key: copiedKey, service: source.service,
     ...(current === undefined ? {} : { current }),
   }
   if (sourceWeb === undefined) return Object.freeze(copy)

@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@dsh-session-guard/policy": "file:../policy",
-    "@dsh-session-guard/execution": "file:../execution"
+    "@dsh-session-guard/execution": "file:../execution",
+    "@dsh-session-guard/approval": "file:../approval"
   }
 }

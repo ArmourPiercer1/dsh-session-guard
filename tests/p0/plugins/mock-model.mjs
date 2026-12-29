@@ -65,7 +65,16 @@ export function apply(ctx, config) {
   const scriptPath = config.script ?? process.env.P0_MOCK_SCRIPT
   const logPath = config.log ?? process.env.P0_MOCK_LOG
   if (!scriptPath) throw new Error('p0-mock-model requires a script path')
-  const script = loadScript(scriptPath)
+  const reload = config.reload === true
+  let scriptText = readFileSync(scriptPath, 'utf8')
+  let script = JSON.parse(scriptText)
+  const refresh = () => {
+    if (!reload) return
+    const next = readFileSync(scriptPath, 'utf8')
+    if (next === scriptText) return
+    scriptText = next
+    script = JSON.parse(next)
+  }
   const contextWindow = Number(script.contextWindow ?? 100000)
   const cursor = new Map()
   const ruleQueueFor = (rule) => {
@@ -103,6 +112,18 @@ export function apply(ctx, config) {
     if (!logPath) return
     appendFileSync(logPath, JSON.stringify(entry) + '\n')
   }
+  const responseArgs = (response, options) => {
+    const args = response.args === undefined ? {} : { ...response.args }
+    if (response.argsFromPrompt === undefined) return args
+    const all = messageText(options.messages)
+    for (const [field, spec] of Object.entries(response.argsFromPrompt)) {
+      const source = spec.source === 'lastUser' ? lastUserText(options.messages) : all
+      const match = new RegExp(spec.pattern, spec.flags ?? '').exec(source)
+      if (match === null) throw new Error(`p0 mock could not capture ${field}`)
+      args[field] = match[Number(spec.group ?? 1)]
+    }
+    return args
+  }
   const adapter = {
     providerInfo(id) { return { id, name: id } },
     providerRetryPolicy() { return undefined },
@@ -120,6 +141,7 @@ export function apply(ctx, config) {
       return { model: await this.resolveModel(id, model, signal), stream: (options) => this.stream(options) }
     },
     async *stream(options) {
+      refresh()
       const rule = selectRule(options)
       const response = nextResponse(rule, options)
       const toolNames = (options.tools ?? []).map(tool => tool.name)
@@ -146,7 +168,7 @@ export function apply(ctx, config) {
         yield { type: 'block-start', index: 0, blockType: 'tool-call' }
         yield {
           type: 'block-end', index: 0,
-          block: { type: 'tool-call', id: callId, name: response.tool, arguments: JSON.stringify(response.args ?? {}) },
+          block: { type: 'tool-call', id: callId, name: response.tool, arguments: JSON.stringify(responseArgs(response, options)) },
         }
         yield { type: 'finish', reason: { kind: 'tool-calls' } }
         return

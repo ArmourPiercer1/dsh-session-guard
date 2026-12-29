@@ -8,7 +8,7 @@ permissions:
 jobs:
   experiment-a:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -16,6 +16,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - run: npm install -g pnpm@11.28.5
       - run: npm ci --ignore-scripts --no-fund --no-audit
       - run: npm run p0:install
       - run: npm run p0:fingerprint
@@ -23,3 +24,5 @@ jobs:
       - run: npm run p0:b
       - run: npm run p0:browser
       - run: npm run p0:c
+      - run: npm run p0:team
+      - run: npm run p0:d

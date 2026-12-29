@@ -30,12 +30,12 @@ Node v24.21.0 低于该包的 engines 声明；本次全部实验仍正常完成
   默认删除并检查目录消失；证据留在 `tests/homes/p0/evidence/`。
 - 模型只替换最外层 LLM 适配器（`ctx.llm.registerAdapter` 的公开接口，零依赖插件），会话、
   工具、preset、持久化和审批仍是真实宿主。关闭 session-title-llm、DeepSeek 适配器与 HMR，
-  避免额外模型调用与网络访问。A 实验在本机 `unshare -rn` 无网络命名空间中通过 102 项检查。
+  避免额外模型调用与网络访问。A 实验在本机 `unshare -rn` 无网络命名空间中通过 102 项检查；D 在 Team 发布包缓存后以仅 loopback 的同一方式通过 39 项。
 - Web 实验使用同一个隔离世界与 3181–3199 端口，真实 Firefox headless 只通过允许列表环境启动；
   启动 token 仅在内存中使用，日志、报告与 stdout/stderr 都先脱敏再写入；场景结束删除 world。
-- 重放命令：`npm run p0:install && npm run p0:fingerprint && npm run p0:a && npm run p0:b && npm run p0:browser && npm run p0:c`。可加 `-- --keep` 保留场景目录排查；否则脚本验证清理完成。
+- 重放命令：`npm run p0:install && npm run p0:fingerprint && npm run p0:a && npm run p0:b && npm run p0:browser && npm run p0:c && npm run p0:team && npm run p0:d`。可加 `-- --keep` 保留场景目录排查；否则脚本验证清理完成。
 
-## 已确认的公开接口事实（A–C 实测与调研）
+## 已确认的公开接口事实（A–D 实测与调研）
 
 1. **agent preset 是公开的 Cordis 插件行**：`@deepseek-ai/dsh-agent-preset` 的 `config.id/plugins`
    经 `ctx.agentPresets.register` 生效；重复 ID 被宿主拒绝（实测消息 `Duplicate agent preset: p0-guard`）。
@@ -64,14 +64,25 @@ Node v24.21.0 低于该包的 engines 声明；本次全部实验仍正常完成
    `ctx.sidebarRightTabs` + `sidebar.right.pane.tab`，审批摘要用独立的 `conversation.view`，会话切换
    由严格 session 作用域组件自动重挂。过期卡片按 session/revision 拒绝，重复决定返回冲突，面板
    不抢焦点。见[实验 C](experiment-c.md)。
+8. **原生 Team v0.4.0 的独立性（D 已实测）**：Team 以独立 bundle 安装到空 Web profile 即可运行，
+   不需要也不会自动安装 Session Guard；安装从 v0.4.0 发布附件进行（标签提交
+   `67957acd751c8b33e0b2863cdf277aed9ffc1b24`，附件摘要见[实验 D](experiment-d.md)）。Team 创建
+   `dsh-team-v040` Leader/Member Agent，其宿主权限为 workspace-write；角色目录只暴露受管 read 到
+   工作区，成员读取工作区外文件由 Team 返回 `managed read refused`。`team_delegate` 只返回 work
+   id/acknowledged，结果要由调用方的 `team_collect` 获取；`team_report_progress` 和
+   `team_send_message` 走 Team 的消息队列。非空 `teamHardEnvelope.rules` 的蓝图会被 Team 在预览时
+   拒绝（`TEAM_POLICY_UNAVAILABLE`），不会静默删规则降级；正常示例团队在未装 Guard 时仍保持
+   受管权限。Team 数据需 DSH_HOME 0700，Team 插件安装调用 `pnpm`。
 
 ## 尚未证明（不在本轮 PR 声明范围）
 
 - Officer 的独立只读子会话、压缩、结构化结果和销毁在 B 已通过接口验收（见[实验 B](experiment-b.md)）；
   但受约束短进程、OS 级网络/凭据隔离和真实人类接管通道仍待 P1/P2/C。公开宿主 sandbox 只约束写入，
   不能提供这些边界。
-- 不装 Guard 的原生 Team 行为（D）待下一次实验；本仓未导入 Team 源码、构建产物或数据库。
 - 内建 Trajectory 视图没有加入 Guard 审批记录；C 使用新增的 Guard Audit 会话视图。真实 Web
   user-approval 卡片与多用户 nonce 隔离未在 C 覆盖（B 覆盖审批接口，P2/P4 覆盖产品通道）。
+- 原生 Team D 使用正式发布附件、模拟模型和 Firefox；未做 Team 旧库（v0.3.6）迁移、真实模型、
+  外部工具、蓝图审批通道和重启恢复；Operator 角色只观察目录。Team 自己的执行层不等于 Guard
+  执行后端；P5 仍需把新 Team 接到 Guard 服务。
 - P0 的 Guard、Officer、审批代理和 Web 面板是测试垫片，只证明公开接口和生命周期；产品策略、
   Approval 状态机与执行后端没有在此实现。阶段 PR 不发布插件，不修改 Team。

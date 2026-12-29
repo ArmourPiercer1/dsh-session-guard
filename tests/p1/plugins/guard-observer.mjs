@@ -25,7 +25,7 @@ export function apply(ctx, config) {
   ctx.on('tools/result', (exec, result) => {
     if (!WATCHED.has(exec.name)) return
     const text = (result.content ?? []).filter(block => block?.type === 'text').map(block => block.text).join('\n')
-    log({ event: 'tool-result', sessionId: exec.agent?.session?.id ?? null, tool: exec.name, isError: result.isError === true, text: text.slice(0, 2000), arguments: exec.arguments })
+    log({ event: 'tool-result', sessionId: exec.agent?.session?.id ?? null, tool: exec.name, callId: exec.callId ?? null, isError: result.isError === true, text: text.slice(0, 2000), arguments: exec.arguments })
   })
   log({ event: 'started' })
 }

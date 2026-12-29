@@ -97,7 +97,7 @@ P2 验收脚本：
 - `npm run p2:approval`：状态机单测；
 - `npm run p2:config`：ask 配置测试；
 - `npm run p2:unit`：状态机、ask 配置与 ask 支持面不变式三组；
-- `npm run p2:gate`：真实工具、宿主审批卡片、拒绝/取消/不可用/绕过负例集成（30 项）；
+- `npm run p2:gate`：真实工具、宿主审批卡片、拒绝/取消/不可用/绕过负例集成（31 项）；
 - `npm run p2:service`：真实消费者服务/租约集成（26 项）；
 - `npm run p2:verify`：类型检查、构建、P2 单测、P1 普通回归、P2 gate 与服务测试。
 

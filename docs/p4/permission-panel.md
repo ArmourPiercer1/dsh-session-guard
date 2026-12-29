@@ -11,14 +11,16 @@ P4 目标：在 C 与 P2 已验收的基础上接入右侧「会话权限控制�
 
 ## 独立审查（当前增量）
 
-`review-p4.md` 的结论是当前 details API/Panel 无 Blocker，可保留并并入后续 P4；F1/F3/F4/F5/F6 已按建议修正：
+`review-p4.md` 与 `review-p4-followup.md` 的结论是当前 details API/Panel 无 Blocker，可保留并并入后续 P4；F1/F2/F3/F5 实质关闭，F4/F6 部分修复：
 
 - F1：details 的修订改为 `trustRevision`，与 activation/policy revision 区分，文档/客户端/测试同步；
 - F3：details 的 digest 使用确认时绑定的 `previewDigest`，不重新生成；
 - F4：P1 普通会话测试新增无 Cookie 401、未绑定 session 403；
 - F5：断言覆盖 details API 的 preview 工具列表与受信任修订，UI 修订号取自 API 而非硬编码；
-- F6：details 每 5 秒重取，失败显示当前配置不可用；
+- F6：details 每 5 秒重取；200 返回 `outcome: unavailable` 也显示“暂时无法读取当前权限，将自动重试”，每次请求取消上一在途请求并用序号防止乱序，失败提示带 status 角色；
 - F2：文档说明 details 仍可能在检测到配置变化时触发 Guard suspend/detach，不能称为完全无副作用。
+
+F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误来源/GET/多余 field/trusted 后 c=None 不泄露 preview、details 不应影响 pending/records。F6/F4 测试残余和 200-unavailable 真实用例列为后续 P4 补测。
 
 ## 审查指出的 P4 High 设计前置项（尚未实现）
 

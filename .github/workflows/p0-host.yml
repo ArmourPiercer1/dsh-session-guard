@@ -8,7 +8,7 @@ permissions:
 jobs:
   experiment-a:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,3 +21,5 @@ jobs:
       - run: npm run p0:fingerprint
       - run: npm run p0:a
       - run: npm run p0:b
+      - run: npm run p0:browser
+      - run: npm run p0:c

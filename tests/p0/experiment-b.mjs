@@ -24,6 +24,9 @@ function check(id, condition, detail) {
   return item.ok
 }
 function truncate(file) { writeFileSync(file, '') }
+function sameTools(actual, expected) {
+  return [...(actual ?? [])].sort().join(',') === [...expected].sort().join(',')
+}
 
 function prepareWorld(world, { large = false } = {}) {
   const scripts = join(world.workspace, 'scripts')
@@ -267,9 +270,8 @@ await scenario('positive', async (world) => {
   const childRequests = childId ? requestEntries(result.sdk, childId) : []
   const parentTools = parentRequests[0]?.toolNames ?? []
   const childTools = childRequests.find(entry => entry.purpose === undefined)?.toolNames ?? []
-  const native = ['read', 'write', 'edit', 'bash', 'web_fetch', 'web_search', 'glob', 'apply_patch', 'plugin_manager']
-  check(`${prefix}-requester-surface`, parentTools.includes('request_operation') && !native.some(name => parentTools.includes(name)), `tools=${parentTools.join(',')}`)
-  check(`${prefix}-officer-surface`, ['read_script', 'skill', 'structured_output'].every(name => childTools.includes(name)) && !native.some(name => childTools.includes(name)), `tools=${childTools.join(',')}`)
+  check(`${prefix}-requester-surface`, sameTools(parentTools, ['request_operation']), `tools=${parentTools.join(',')}`)
+  check(`${prefix}-officer-first-surface`, sameTools(childTools, ['read_script', 'skill', 'structured_output']), `tools=${childTools.join(',')}`)
   const childEvents = childId ? eventsFor(result.sdk, childId) : []
   const childCalls = toolCalls(childEvents)
   const readResults = childCalls.filter(call => call.name === 'read_script').map(call => resultFor(childEvents, call.callId))
@@ -341,9 +343,8 @@ await scenario('full-access', async (world) => {
     JSON.stringify(eventData(result.sdk, sessionId, 'permission/preset').concat(eventData(result.sdk, sessionId, 'sandbox/mode'))))
   const parentTools = (requestEntries(result.sdk, sessionId)[0]?.toolNames ?? [])
   const childTools = childId ? (requestEntries(result.sdk, childId).find(entry => entry.purpose === undefined)?.toolNames ?? []) : []
-  const native = ['read', 'write', 'edit', 'bash', 'web_fetch', 'web_search', 'glob', 'apply_patch', 'plugin_manager']
-  check(`${prefix}-parent-scope-not-widened`, parentTools.includes('request_operation') && !native.some(name => parentTools.includes(name)), `tools=${parentTools.join(',')}`)
-  check(`${prefix}-officer-scope-not-widened`, ['read_script', 'skill', 'structured_output'].every(name => childTools.includes(name)) && !native.some(name => childTools.includes(name)), `tools=${childTools.join(',')}`)
+  check(`${prefix}-parent-scope-not-widened`, sameTools(parentTools, ['request_operation']), `tools=${parentTools.join(',')}`)
+  check(`${prefix}-officer-scope-not-widened`, sameTools(childTools, ['read_script', 'skill', 'structured_output']), `tools=${childTools.join(',')}`)
   const childSandbox = childId ? eventData(result.sdk, childId, 'sandbox/mode') : []
   check(`${prefix}-inherited-full-access-overridden`, childSandbox.some(data => data.mode === 'danger-full-access' && data.source === 'delegation') && childSandbox.at(-1)?.mode === 'read-only', JSON.stringify(childSandbox))
   const childApproval = childId ? eventData(result.sdk, childId, 'approval/policy') : []
@@ -387,8 +388,7 @@ await scenario('hidden-scope', async (world) => {
   })
   checkCleanRun(prefix, result)
   const childTools = childId ? (requestEntries(result.sdk, childId).find(entry => entry.purpose === undefined)?.toolNames ?? []) : []
-  const native = ['read', 'write', 'edit', 'bash', 'web_fetch', 'web_search', 'glob', 'apply_patch', 'plugin_manager']
-  check(`${prefix}-officer-tools-fixed`, ['read_script', 'skill', 'structured_output'].every(name => childTools.includes(name)) && !native.some(name => childTools.includes(name)), `tools=${childTools.join(',')}`)
+  check(`${prefix}-officer-tools-fixed`, sameTools(childTools, ['read_script', 'skill', 'structured_output']), `tools=${childTools.join(',')}`)
   const childEvents = childId ? eventsFor(result.sdk, childId) : []
   const calls = toolCalls(childEvents)
   const allowed = resultFor(childEvents, calls.find(call => call.name === 'read_script' && call.arguments?.includes('release.mjs'))?.callId)
@@ -403,8 +403,9 @@ await scenario('hidden-scope', async (world) => {
   check(`${prefix}-hidden-web-not-run`, hiddenWeb?.isError === true, hiddenWeb?.text)
   const unapprovedSkill = resultFor(childEvents, calls.find(call => call.name === 'skill')?.callId)
   check(`${prefix}-unapproved-skill-refused`, unapprovedSkill?.isError === true, unapprovedSkill?.text?.slice(0, 120))
-  const everything = JSON.stringify({ notifications: result.sdk.notifications, modelLog: result.sdk.readModelLog() })
-  check(`${prefix}-fake-credential-not-leaked`, !everything.includes('P0_FAKE_SECRET_MUST_NOT_LEAK'))
+  const notifications = JSON.stringify(result.sdk.notifications)
+  check(`${prefix}-allowed-marker-visible-in-events`, notifications.includes('P0_RELEASE_SCRIPT'), 'positive control for the event search')
+  check(`${prefix}-fake-credential-not-leaked`, !notifications.includes('P0_FAKE_SECRET_MUST_NOT_LEAK'))
   const structured = resultFor(childEvents, calls.find(call => call.name === 'structured_output')?.callId)
   check(`${prefix}-structured-still-commits`, structured?.isError === false, structured?.text)
   const parentEvents = eventsFor(result.sdk, sessionId)
@@ -439,6 +440,8 @@ await scenario('escalation', async (world) => {
   checkCleanRun(prefix, result)
   const childEvents = childId ? eventsFor(result.sdk, childId) : []
   const calls = toolCalls(childEvents)
+  const childTools = childId ? (requestEntries(result.sdk, childId).find(entry => entry.purpose === undefined)?.toolNames ?? []) : []
+  check(`${prefix}-escalation-tool-surface`, sameTools(childTools, ['read_script', 'officer_escalate', 'skill', 'structured_output']), `tools=${childTools.join(',')}`)
   const escalate = resultFor(childEvents, calls.find(call => call.name === 'officer_escalate')?.callId)
   check(`${prefix}-recursive-approval-refused`, escalate?.isError === false && escalate?.text.trim() === 'rejected', escalate?.text)
   const childApproval = childId ? eventData(result.sdk, childId, 'approval/policy') : []

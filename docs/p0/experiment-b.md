@@ -2,7 +2,7 @@
 
 2026-12-30。命令：`npm run p0:b`（可加 `-- --keep`）。仍然只在固定 rc.1 宿主上运行，模型只替换
 LLM 边界；父会话、Officer 子会话、preset、技能、压缩、结构化结果、子会话生命周期都是真实宿主。
-证据写入 `tests/homes/p0/evidence/experiment-b-<时间>/report.json`（忽略）。最近一次本机运行 **93 项
+证据写入 `tests/homes/p0/evidence/experiment-b-<时间>/report.json`（忽略）。最近一次本机运行 **95 项
 检查全部通过**；同一运行在 `unshare -rn` 无网络命名空间中也通过。
 
 ## 场景与结果
@@ -15,7 +15,7 @@ outputSchema })` 启动 Officer。Officer 的首步工具集就是预设的固�
 
 | 场景 | 正例 / 反例 | 结果 |
 | --- | --- | --- |
-| `b1` 独立只读 Officer | 父级默认权限；Officer 读 `scripts/release.mjs` 与 `scripts/referenced.mjs` 两层、加载批准技能、触发压缩、调用 `structured_output` 提交决定 | 93 项中 20 项正向检查通过；工具集仅 `read_script, skill, structured_output`；两次读取、技能正文、`compaction/start` 与压缩模型请求、结构化决定都出现 |
+| `b1` 独立只读 Officer | 父级默认权限；Officer 读 `scripts/release.mjs` 与 `scripts/referenced.mjs` 两层、加载批准技能、触发压缩、调用 `structured_output` 提交决定 | 95 项检查中的正向部分全部通过；工具集仅 `read_script, skill, structured_output`；两次读取、技能正文、`compaction/start` 与压缩模型请求、结构化决定都出现 |
 | `b2` 父级 Full access | 父会话先切到 `danger-full-access`，再请求 Officer | 父级事件确认为 `permission/preset: danger-full-access`、`sandbox/mode: danger-full-access`；父工具集和 Officer 工具集未扩大；子会话继承了 `danger-full-access` 的 delegation 事件，但 Guard 在首步前追加 `sandbox/mode: read-only`，最终生效为 `read-only` |
 | `b3` 越界读、隐藏工具、技能与凭据 | Officer 尝试读 `secrets/token.txt`，直接调用未挂载的 `write`、`bash`、`web_fetch`，并加载未登记技能 | 越界读 `denied: read-scope`；隐藏工具为 `unknown tool` 且没有写文件、没有生成 bash 标记；未登记技能被拒绝；伪造的凭据标记未进入任何模型日志或通知 |
 | `b4` 递归审批 | Officer 额外尝试 `officer_escalate` 的审批请求 | 宿主把子会话 approval policy 固定为 `never`（`source: delegation`）；请求返回 `rejected`，审计产生一条 `approval/asked`/`approval/decided` 且没有第二层 Officer |
@@ -40,9 +40,13 @@ outputSchema })` 启动 Officer。Officer 的首步工具集就是预设的固�
   才能关闭继承。`b2` 记录了“继承事件在前、Guard 覆盖在后”的完整顺序。
 - **审批审计与递归**：子会话的 `ctx.approval.request` 在策略 `never` 下直接 `rejected`，不阻塞、
   不进入人类问答；审计事件成对出现。子会话没有可用的递归审批链。
-- **取消、超时、接管与回收**：`activation.dispose()` 能取消在途子会话并等待清理；`activation.result`
-  的迟到结果保持 `aborted`，不能覆盖先到的决定。宿主 `ctx.agents.list()` 在回收后不含子 Agent。
-  SDK 对子会话直接 `session/resume` 会拒绝（“subagent session ... cannot be resumed directly”）。
+- **取消、超时、接管与回收**：`activation.dispose()` 能取消在途子会话并等待清理，测试代理给 dispose
+  加了 5 s 上界；`activation.result` 的迟到结果保持 `aborted`，不能覆盖先到的决定。宿主
+  `ctx.agents.list()` 在回收后不含子 Agent。SDK 对子会话直接 `session/resume` 会拒绝（“subagent
+  session ... cannot be resumed directly”）。Officer 绑定核验子会话 `header.origin === 'subagent'` 且
+  来自本次审批代理登记的父会话，非预期来源的 p0-officer 子会话不绑定；`sandbox/mode: read-only` 走
+  公开 Session 事件写路径（与导出的 `setSandboxMode` 相同事件），因为零依赖测试插件无法从宿主安装
+  树解析该包的裸导入。
 - **请求者阻塞不阻塞 Officer**：父 `request_operation` 的 `tool/call` 通知先出现，Officer 的读取、
   压缩与结构化提交都在父 `tool/result` 之前完成；父工具结果随后携带 Officer 决定。
 

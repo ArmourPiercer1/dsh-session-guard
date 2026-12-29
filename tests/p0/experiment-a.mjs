@@ -27,6 +27,9 @@ function check(id, condition, detail) {
   return item.ok
 }
 function truncate(file) { writeFileSync(file, '') }
+function sameTools(actual, expected) {
+  return [...(actual ?? [])].sort().join(',') === [...expected].sort().join(',')
+}
 
 function patchText(world, evidence, scenario, options = {}) {
   const {
@@ -185,9 +188,7 @@ async function policyScenario(world, prefix, order) {
   const calls = toolCalls(events)
   const requests = result.sdk.readModelLog().filter(entry => entry.type === 'request')
   const tools = requests[0]?.toolNames ?? []
-  const native = ['read', 'write', 'edit', 'glob', 'apply_patch', 'web_fetch', 'web_search']
-  check(`${prefix}-managed-tools-only`, !native.some(name => tools.includes(name)) && ['grep', 'bash', 'team_collab'].every(name => tools.includes(name)),
-    `tools=${tools.join(',')}`)
+  check(`${prefix}-managed-tools-exact`, sameTools(tools, ['bash', 'grep', 'team_collab']), `tools=${tools.join(',')}`)
   const grep = resultFor(events, calls[0]?.callId)
   check(`${prefix}-grep-read-allowed`, grep?.isError === false && grep?.text.includes('allowed-line'), grep?.text)
   const denied = resultFor(events, calls[1]?.callId)
@@ -229,9 +230,7 @@ await scenario('revoke', async (world) => {
   check(`${prefix}-post-revoke-denied`, second?.isError === true && /guard-revoked/.test(second?.text ?? ''), second?.text)
   const requests = result.sdk.readModelLog().filter(entry => entry.type === 'request')
   const afterTools = requests[1]?.toolNames ?? []
-  const native = ['read', 'write', 'edit', 'glob', 'apply_patch', 'web_fetch', 'web_search']
-  check(`${prefix}-native-not-reexposed`, !native.some(name => afterTools.includes(name)) && ['grep', 'bash', 'team_collab'].every(name => afterTools.includes(name)),
-    `tools=${afterTools.join(',')}`)
+  check(`${prefix}-native-not-reexposed`, sameTools(afterTools, ['bash', 'grep', 'team_collab']), `tools=${afterTools.join(',')}`)
   const guardLog = readJsonl(patch.guardLog)
   check(`${prefix}-revoke-recorded`, guardLog.some(entry => entry.event === 'revoke'), JSON.stringify(guardLog.map(x => x.event)))
   check(`${prefix}-trigger-consumed`, !existsSync(world.trigger))
@@ -266,9 +265,7 @@ await scenario('unload', async (world) => {
   check(`${prefix}-inflight-call-closed`, first?.isError === true, first?.text)
   const requests = result.sdk.readModelLog().filter(entry => entry.type === 'request')
   const afterTools = requests[1]?.toolNames ?? []
-  const native = ['read', 'write', 'edit', 'glob', 'apply_patch', 'web_fetch', 'web_search']
-  check(`${prefix}-guard-tools-unregistered`, !afterTools.includes('grep') && !afterTools.includes('bash') && !native.some(name => afterTools.includes(name)),
-    `tools=${afterTools.join(',')}`)
+  check(`${prefix}-guard-tools-unregistered`, sameTools(afterTools, ['team_collab']), `tools=${afterTools.join(',')}`)
   const hidden = resultFor(events, calls[1]?.callId)
   check(`${prefix}-hidden-tool-refused`, hidden?.isError === true && !hidden?.text.includes('hidden'), hidden?.text)
   const team = resultFor(events, calls[2]?.callId)
@@ -299,8 +296,9 @@ await scenario('resume-delayed', async (world) => {
   const secondGrep = resultFor(second.sdk.events(), toolCalls(second.sdk.events())[0]?.callId)
   check(`${prefix}-resume-bound-before-execution`, secondGrep?.isError === false && secondGrep?.text.includes('allowed-line'), secondGrep?.text)
   const requests2 = second.sdk.readModelLog().filter(entry => entry.type === 'request')
-  const native = ['read', 'write', 'edit', 'glob', 'apply_patch', 'web_fetch', 'web_search']
-  check(`${prefix}-resume-tools-unchanged`, !native.some(name => (requests2[0]?.toolNames ?? []).includes(name)), JSON.stringify(requests2[0]?.toolNames ?? []))
+  const requests1 = first.sdk.readModelLog().filter(entry => entry.type === 'request')
+  check(`${prefix}-resume-tools-unchanged`, sameTools(requests1[0]?.toolNames, ['bash', 'grep', 'team_collab'])
+    && sameTools(requests2[0]?.toolNames, ['bash', 'grep', 'team_collab']), JSON.stringify({ first: requests1[0]?.toolNames, resume: requests2[0]?.toolNames }))
   const guardLog = readJsonl(patch.guardLog)
   const binds = guardLog.filter(entry => entry.event === 'bind' && entry.sessionId === sessionId)
   check(`${prefix}-startup-and-resume-bindings`, binds.some(entry => entry.source === 'startup') && binds.some(entry => entry.source === 'resume'),
@@ -325,7 +323,7 @@ await scenario('ordinary', async (world) => {
   const calls = toolCalls(events)
   const requests = result.sdk.readModelLog().filter(entry => entry.type === 'request')
   const tools = requests[0]?.toolNames ?? []
-  check(`${prefix}-native-tools-present`, ['read', 'write', 'edit', 'bash', 'grep'].every(name => tools.includes(name)), `tools=${tools.join(',')}`)
+  check(`${prefix}-ordinary-tools-exact`, sameTools(tools, ['apply_patch','ask_user_question','bash','cordis_inspect','create_goal','edit','get_goal','glob','grep','job_kill','job_list','job_output','list_agents','list_subagent_models','plugin_manager','present','read','read_image','schedule_create','schedule_edit','schedule_list','schedule_view','send_message','skill','subagent','subagent_fork','team_collab','todo_write','update_goal','wait_agent','web_fetch','workflow','write']), `tools=${tools.join(',')}`)
   const bash = resultFor(events, calls[0]?.callId)
   check(`${prefix}-native-bash-reads-allowed-dir`, bash?.isError === false && bash?.text.includes('allowed-line'), bash?.text)
   const grep = resultFor(events, calls[1]?.callId)
@@ -399,8 +397,7 @@ await scenario('full-access-resume', async (world) => {
     JSON.stringify(events.filter(({ event }) => ['permission/preset', 'sandbox/mode'].includes(event?.type)).map(({ event }) => event.data)))
   const requests = second.sdk.readModelLog().filter(entry => entry.type === 'request')
   const tools = requests[0]?.toolNames ?? []
-  const native = ['read', 'write', 'edit', 'glob', 'apply_patch', 'web_fetch', 'web_search']
-  check(`${prefix}-scope-not-widened`, !native.some(name => tools.includes(name)) && ['grep', 'bash', 'team_collab'].every(name => tools.includes(name)), `tools=${tools.join(',')}`)
+  check(`${prefix}-scope-not-widened`, sameTools(tools, ['bash', 'grep', 'team_collab']), `tools=${tools.join(',')}`)
   const calls = toolCalls(events)
   const denied = resultFor(events, calls[0]?.callId)
   check(`${prefix}-full-access-cannot-read-managed-dir`, denied?.isError === true && /denied: bash-scope/.test(denied?.text ?? '') && !denied?.text.includes('allowed-line'), denied?.text)
@@ -433,8 +430,7 @@ await scenario('guard-absent', async (world) => {
     const events = result.sdk.events()
     const requests = result.sdk.readModelLog().filter(entry => entry.type === 'request')
     const tools = requests[0]?.toolNames ?? []
-    const native = ['read', 'write', 'edit', 'glob', 'apply_patch', 'web_fetch', 'web_search', 'grep', 'bash']
-    check(`${prefix}-controlled-tools-closed`, !native.some(name => tools.includes(name)), `tools=${tools.join(',')}`)
+    check(`${prefix}-controlled-tools-closed`, sameTools(tools, ['team_collab']), `tools=${tools.join(',')}`)
     check(`${prefix}-collaboration-remains`, tools.includes('team_collab'), `tools=${tools.join(',')}`)
     const calls = toolCalls(events)
     const hidden = resultFor(events, calls.find(call => call.name === 'grep')?.callId)

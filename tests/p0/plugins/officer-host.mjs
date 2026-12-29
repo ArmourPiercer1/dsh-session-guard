@@ -29,7 +29,26 @@ export function apply(ctx, config) {
     if (logPath) appendFileSync(logPath, JSON.stringify({ at: Date.now(), ...entry }) + '\n')
   }
   const officers = new Map()
+  const expectedParents = new Map()
   const reject = reason => ({ allowed: false, reason })
+  const consumeExpected = parentId => {
+    const count = expectedParents.get(parentId) ?? 0
+    if (count <= 1) expectedParents.delete(parentId)
+    else expectedParents.set(parentId, count - 1)
+  }
+  const disposeActivation = async activation => {
+    let timer
+    try {
+      await Promise.race([
+        activation.dispose(),
+        new Promise((_, rejectTimeout) => {
+          timer = setTimeout(() => rejectTimeout(new Error('officer dispose timeout')), 5_000)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
 
   const service = {
     protocol: Object.freeze({ major: 1, minor: 0 }),
@@ -63,6 +82,8 @@ export function apply(ctx, config) {
         type: 'text',
         text: `P0-OFFICER review request\n${JSON.stringify(request)}\nAllowed roots: ${allowedRoots.join(', ')}\nRead the two script layers, load the approved review skill, and submit your structured decision.`,
       }]
+      const expectedParent = parentAgent.session.id
+      expectedParents.set(expectedParent, (expectedParents.get(expectedParent) ?? 0) + 1)
       let activation
       try {
         activation = await ctx.subagents.startActivation({
@@ -71,10 +92,16 @@ export function apply(ctx, config) {
           outputSchema: OUTPUT_SCHEMA,
         })
       } catch (error) {
+        consumeExpected(expectedParent)
         log({ event: 'spawn-failed', error: String(error?.message ?? error) })
         throw error
       }
       const childId = activation.childId
+      if (!officers.has(childId)) {
+        consumeExpected(expectedParent)
+        log({ event: 'spawn-untrusted', parentSessionId: expectedParent, childId })
+        throw new Error('officer: activation was not bound from the trusted source')
+      }
       log({ event: 'spawned', parentSessionId: parentAgent.session.id, childId })
       const resultPromise = activation.result.then(
         result => ({ kind: 'result', result }),
@@ -129,7 +156,7 @@ export function apply(ctx, config) {
         if (winner.kind === 'result') {
           const result = winner.result
           log({ event: 'officer-result', childId, stopReason: result?.stopReason, structured: result?.structured === undefined ? null : result.structured })
-          await activation.dispose()
+          await disposeActivation(activation)
           log({ event: 'disposed', childId, liveAgents: ctx.agents.list().map(agent => agent.session.id) })
           if (result?.stopReason !== 'completed' || result?.structured === undefined) {
             return { decision: 'escalate', reason: `officer-${result?.stopReason ?? 'unknown'}`, evidence: [] }
@@ -138,7 +165,7 @@ export function apply(ctx, config) {
         }
         if (winner.kind === 'human') {
           log({ event: 'human-takeover', childId, decision: winner.decision })
-          await activation.dispose()
+          await disposeActivation(activation)
           const lateResult = await resultPromise.catch(() => undefined)
           late = lateResult?.kind === 'result' ? lateResult.result : lateResult
           log({ event: 'late-officer-result', childId, stopReason: late?.stopReason ?? null, structured: late?.structured === undefined ? null : late?.structured })
@@ -147,7 +174,7 @@ export function apply(ctx, config) {
         }
         if (winner.kind === 'timeout') {
           log({ event: 'timeout', childId })
-          await activation.dispose()
+          await disposeActivation(activation)
           const lateResult = await resultPromise.catch(() => undefined)
           late = lateResult?.kind === 'result' ? lateResult.result : lateResult
           log({ event: 'late-officer-result', childId, stopReason: late?.stopReason ?? null, structured: late?.structured === undefined ? null : late.structured })
@@ -157,7 +184,7 @@ export function apply(ctx, config) {
         if (winner.kind === 'cancel') {
           log({ event: 'cancel', childId })
           cancel.abort()
-          await activation.dispose()
+          await disposeActivation(activation)
           const lateResult = await resultPromise.catch(() => undefined)
           late = lateResult?.kind === 'result' ? lateResult.result : lateResult
           log({ event: 'late-officer-result', childId, stopReason: late?.stopReason ?? null, structured: late?.structured === undefined ? null : late.structured })
@@ -166,7 +193,7 @@ export function apply(ctx, config) {
         }
         if (winner.kind === 'error') {
           log({ event: 'officer-error', childId, error: String(winner.error?.message ?? winner.error) })
-          await activation.dispose().catch(() => undefined)
+          await disposeActivation(activation).catch(() => undefined)
           throw winner.error
         }
       } catch (error) {
@@ -182,13 +209,24 @@ export function apply(ctx, config) {
     if (ctx.agentPresets.composedPreset(agent.ctx) !== officerPreset) return
     if (ctx.agents.get(agent.session.id) !== agent) throw new Error('officer: unregistered agent')
     if (officers.has(agent.session.id)) throw new Error('officer: duplicate binding')
+    const header = agent.session.header
+    const parentId = header.parentSession
+    const expected = parentId === undefined ? 0 : (expectedParents.get(parentId) ?? 0)
+    if (header.origin !== 'subagent' || expected <= 0) {
+      log({
+        event: 'officer-rejected', sessionId: agent.session.id, source,
+        parentSession: parentId ?? null, origin: header.origin ?? null,
+      })
+      return
+    }
+    consumeExpected(parentId)
     // A delegated child inherits the parent's explicit sandbox override, which
     // can be danger-full-access. Guard owns this officer and closes that
     // inheritance before the child's first step.
     agent.session.append('sandbox/mode', { mode: 'read-only' })
     officers.set(agent.session.id, agent)
     log({
-      event: 'officer-bound', sessionId: agent.session.id, source,
+      event: 'officer-bound', sessionId: agent.session.id, source, parentSession: parentId,
       sandbox: ctx.sandboxPolicy.overrideOf(agent.session),
       approval: ctx.approval.overrideOf(agent.session),
       preset: ctx.agentPresets.composedPreset(agent.ctx),

@@ -38,6 +38,13 @@ function messageText(messages) {
   return parts.join('\n')
 }
 
+function lastUserText(messages) {
+  const users = (messages ?? []).filter(message => message?.role === 'user')
+  const last = users.at(-1)
+  if (last === undefined) return ''
+  return (last.content ?? []).filter(block => block?.type === 'text').map(block => block.text).join('\n')
+}
+
 function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error('p0-mock aborted before delay'))
@@ -69,9 +76,11 @@ export function apply(ctx, config) {
   const selectRule = (options) => {
     if (Array.isArray(script.rules)) {
       const text = messageText(options.messages)
+      const lastUser = lastUserText(options.messages)
       for (const rule of script.rules) {
         if (rule.purpose !== undefined && options.purpose !== rule.purpose) continue
         if (rule.contains !== undefined && !text.includes(rule.contains)) continue
+        if (rule.lastUserContains !== undefined && !lastUser.includes(rule.lastUserContains)) continue
         return rule
       }
     }

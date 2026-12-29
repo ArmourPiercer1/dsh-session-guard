@@ -20,7 +20,8 @@
     "typecheck": "node scripts/typecheck.mjs",
     "p1:unit": "node --test tests/p1/guard/config.test.ts tests/p1/guard/trust.test.ts tests/p1/guard/guard-backend-validation.test.mjs",
     "p1:ordinary": "node tests/p1/ordinary.mjs",
-    "p1:verify": "npm run typecheck && npm run build && npm run p1:unit && npm run p1:ordinary"
+    "p1:verify": "npm run typecheck && npm run build && npm run p1:unit && npm run p1:ordinary",
+    "p2:approval": "node --test tests/p2/approval.test.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-home-paths": "0.3.0-rc.1",
@@ -32,6 +33,7 @@
   "workspaces": [
     "packages/policy",
     "packages/execution",
-    "packages/dsh-adapter"
+    "packages/dsh-adapter",
+    "packages/approval"
   ]
 }

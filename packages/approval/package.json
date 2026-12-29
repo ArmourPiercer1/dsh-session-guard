@@ -1,0 +1,9 @@
+{
+  "name": "@dsh-session-guard/approval",
+  "version": "0.0.0-p2",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

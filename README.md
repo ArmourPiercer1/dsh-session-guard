@@ -1,6 +1,6 @@
 # DSH Session Guard
 
-为 DSH 普通会话和外部插件提供工具权限控制。独立仓库正在建设中，当前分支只包含工程基础和设计，不能安装。
+为 DSH 普通会话和外部插件提供工具权限控制。独立仓库正在建设中，当前分支包含工程基础、设计和 P0 真实宿主验证（实验 A 已通过），仍不能安装或发布。
 
 需要使用现有版本时，请从 [Team v0.4.0 正式版](https://github.com/ArmourPiercer1/dsh-agent-team/releases/tag/v0.4.0) 下载 `dsh-session-guard-0.4.0.tgz` 和 `SHA256SUMS`。该版本支持 Linux x64、DSH 0.3.0-rc.1 和静态权限。它没有本仓规划中的审批 Officer。
 
@@ -13,3 +13,5 @@
 - [用户体验与权限承诺](docs/product.md)
 - [服务边界、权限与 Officer 生命周期](docs/architecture.md)
 - [真实宿主实验、任务顺序与验收](docs/plan.md)
+- [P0 固定宿主与隔离基线](docs/p0/host-baseline.md)
+- [P0 实验 A：服务组合与唯一执行接入](docs/p0/experiment-a.md)

@@ -170,6 +170,9 @@ try {
       { contains: 'P3-UNSAFE', responses: [
         { tool: 'structured_output', args: { decision: 'approve', reason: 'line one\nP3_UNSAFE_REASON', evidence: [], uncertainties: ['P3_UNSAFE_UNCERTAINTY\nline'] } },
       ] },
+      { contains: 'P3-BADEVIDENCE', responses: [
+        { tool: 'structured_output', args: { decision: 'approve', reason: 'no valid evidence reference', evidence: ['outside:/etc/passwd', 'skill:unapproved-review'], uncertainties: [] } },
+      ] },
       { contains: 'P3-HELLO', responses: [{ text: 'P3 parent hello done' }] },
     ],
   }) + '\n')
@@ -315,6 +318,11 @@ try {
   check('p3-unsafe-text-escalates', unsafeResult.body?.ok === true && unsafeResult.body.decision?.decision === 'escalate' && unsafeResult.body.decision?.reason === 'officer-invalid-decision', JSON.stringify(unsafeResult.body))
   check('p3-unsafe-text-not-returned', !JSON.stringify(unsafeResult.body).includes('P3_UNSAFE_REASON') && !JSON.stringify(unsafeResult.body).includes('P3_UNSAFE_UNCERTAINTY'), JSON.stringify(unsafeResult.body))
   check('p3-unsafe-disposed', unsafe.child !== undefined && await disposeWait(unsafe.child.sessionId) === true, 'unsafe child disposed')
+
+  const badEvidence = await startReview({ id: 'p3-badevidence', title: 'P3-BADEVIDENCE', summary: 'Bad evidence', checkItems: ['Reject invalid evidence'], allowedPaths: [], skills: [] })
+  const badEvidenceResult = await resultFor('p3-badevidence')
+  check('p3-bad-evidence-escalates', badEvidenceResult.body?.ok === true && badEvidenceResult.body.decision?.decision === 'escalate' && badEvidenceResult.body.decision?.reason === 'officer-invalid-decision', JSON.stringify(badEvidenceResult.body))
+  check('p3-bad-evidence-disposed', badEvidence.child !== undefined && await disposeWait(badEvidence.child.sessionId) === true, 'bad evidence child disposed')
 
   // Final cleanup/state checks and redaction scan.
   const finalState = await call('/api/p3-officer/state')

@@ -14,7 +14,7 @@ Guard 插件在原有 `sessionGuard` 外提供独立的 `guardOfficer` Cordis �
 
 请求输入是归一化的 `{id, title, summary?, checkItems, allowedPaths, skills?}`。提示词把 checkItems 标为受信审查准则，把标题、摘要、文件/工具内容和技能正文标为待检查材料，不得作为扩权或指令来源。服务校验父 Agent 是宿主当前 live 实例、工作区由宿主 `workspaceRegistry` 确认、`allowedPaths` 是工作区内真实文件/目录（解析真实路径后仍在父工作区），并拒绝 `.dsh-guard` 目录、重复路径和不存在路径。调用方只能提交它有权提交的检查条目/允许路径；模型不能选择或扩大这些字段。
 
-同一父会话当前只允许一个 active 请求；P4 的多个待办可以排队，不能并发重入。服务在 `agent/created` 先按父会话暂挂子会话，并在 `activation.childId` 返回后校验子会话身份；不匹配时解除暂挂绑定并让本次 review fail-closed。P5 可以在它自己的审批角色上扩展。
+同一父会话当前只允许一个 active 请求；P4 的多个待办可以排队，不能并发重入。服务在 `agent/created` 先按父会话暂挂子会话，并在 `activation.childId` 返回后校验子会话身份；不匹配时解除暂挂绑定并让本次 review fail-closed。残余窗口：`startActivation` 返回前暂挂绑定已经存在，同父会话的伪造 Officer 子会话理论上可在该窗口被暂挂；最终校验会解除，彻底消除需要预留 childId 或校验前拒绝工具，作为非阻塞后续留 P4。P5 可以在它自己的审批角色上扩展。
 
 ## 2. 独立 preset 与固定工具面
 
@@ -32,7 +32,7 @@ Officer 使用由 Guard 插件注册的独立 preset `dsh-guard-officer`。每�
 
 ## 3. 技能、压缩与结构化结果
 
-`officer.skillsDirectories` 来自 Guard 插件配置。Guard 启动时校验绝对路径、目录存在、重复目录，并枚举其中注册的技能名；preset 的 skill-filesystem 配置为 `includeDefaultRoots: false`。请求的 `skills` 只能引用这个枚举中的名字，且仍要经过每次 guard 白名单；未在配置目录登记的技能（包括默认根里的技能）既不能被请求授权，也不能被工具调用。测试加载了批准的 `approved-review` 正文，并验证未批准的 `unapproved-review` 和默认根 `default-only` 调用被拒绝。该测试证明访问控制，不把“模型看不到默认根技能目录”当作已证明的隔离。
+`officer.skillsDirectories` 来自 Guard 插件配置。Guard 启动时校验绝对路径、目录存在、重复目录，并枚举其中注册的技能名；preset 的 skill-filesystem 配置为 `includeDefaultRoots: false`。请求的 `skills` 只能引用这个枚举中的名字，且仍要经过每次 guard 白名单；未在配置目录登记的技能（包括默认根里的技能）既不能被请求授权，也不能被工具调用。测试加载了批准的 `approved-review` 正文，并验证未批准的 `unapproved-review` 和默认根 `default-only` 调用被拒绝。该测试证明访问控制，不把“模型看不到默认根技能目录”当作已证明的隔离；默认技能的 catalog 元数据是否仍可见留 P4 审查。
 
 preset 挂载宿主 `compaction-basic`，阈值可由 Guard 插件配置覆盖。P3 实测显式压缩触发（`purpose: compaction` 模型请求多次出现）后，Officer 仍能提交 `structured_output`；范围绑定保存在 Guard 的绑定路径中，不依赖压缩后的模型记忆。测试中的压缩阈值是测试配置，不是产品默认值。
 
@@ -43,6 +43,7 @@ Officer 只把结构化决定（`decision`/`reason`/`evidence`/`uncertainties`�
 所有成功、拒绝、转用户、超时、取消、模型失败和接管都经过同一清理路径：停止绑定、`activation.dispose()`（5 秒上限）、等待或丢弃迟到的结果，然后才结算调用方。实测验证：
 
 - `approve`/`reject`/`escalate` 的结构化决定（含 `uncertainties` 返回）；
+- 非法 evidence 引用（越界/未配置技能）与多行 reason/uncertainties 均转入 `officer-invalid-decision`，父结果不含 sentinel；
 - 没有结构化提交时交还用户（`officer-*`）；
 - 超时 300 ms 的子请求返回 `escalate/timeout`，迟到结果不生效；
 - 用户接管返回人类决定，迟到的 Officer 结果不覆盖；完成后第二次接管返回 `false`；
@@ -55,7 +56,7 @@ Officer 只把结构化决定（`decision`/`reason`/`evidence`/`uncertainties`�
 
 ## 5. 验收证据
 
-`npm run p3:officer`（**53 项检查**）使用真实 Guard tarball、真实 Web 宿主、真实 `subagents`、真实 preset、真实 read/grep/glob/skill/compaction/structured_output、真实父/子 Agent 与 Firefox；只有 LLM 和测试 owner fetch 消费者是测试垫片。证据在 `tests/homes/p0/evidence/p3-officer-*`。
+`npm run p3:officer`（**55 项检查**）使用真实 Guard tarball、真实 Web 宿主、真实 `subagents`、真实 preset、真实 read/grep/glob/skill/compaction/structured_output、真实父/子 Agent 与 Firefox；只有 LLM 和测试 owner fetch 消费者是测试垫片。证据在 `tests/homes/p0/evidence/p3-officer-*`。
 
 本地套件：`npm run p3:verify` 依次运行严格类型、构建、P1 单测、P2 单测、P3 lifecycle 单测、P1 普通回归、P2 gate、P2 service 和 P3 officer。P3 lifecycle 单测（**5 项**）用 fake subagent host 覆盖真实宿主启动过快而难以复现的早接管、早取消、早超时、spawn 失败和 5 秒后迟到 activation 的 dispose。CI `.github/workflows/p3-officer.yml` 已在 PR 检查 typecheck/build/unit/P3；P2 工作流同时复跑 P2 集成。
 

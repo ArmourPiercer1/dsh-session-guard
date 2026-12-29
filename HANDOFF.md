@@ -10,7 +10,7 @@
 
 ## 下一步
 
-依次读[体验](docs/product.md)、[架构](docs/architecture.md)和[计划](docs/plan.md)。P0 实验 A、B、C、D 已通过并合入 main；P1 基线（PR #7）、P2 服务/审批（PR #8，merge `18852dc`）和 P3 只读 Officer（PR #9，merge `e82774b`）已合入 main。P4a 权限详情/面板（[PR #10](https://github.com/ArmourPiercer1/dsh-session-guard/pull/10)，merge `16f11e8`）已合入 main；P4 其余工作（信任作用域、候选预检/写入、右侧栏面板、ask→Officer、持久修改）在 `p4b/permissions` 继续；当前阶段不发布产品。
+依次读[体验](docs/product.md)、[架构](docs/architecture.md)和[计划](docs/plan.md)。P0 实验 A、B、C、D 已通过并合入 main；P1 基线（PR #7）、P2 服务/审批（PR #8，merge `18852dc`）和 P3 只读 Officer（PR #9，merge `e82774b`）已合入 main。P4a 权限详情/面板（[PR #10](https://github.com/ArmourPiercer1/dsh-session-guard/pull/10)，merge `16f11e8`）已合入 main；P4 其余工作（信任作用域、候选预检/写入、右侧栏面板、ask→Officer、持久修改）在 `p4b/permissions`（[PR #11](https://github.com/ArmourPiercer1/dsh-session-guard/pull/11)，草稿）继续；当前阶段不发布产品。
 
 每轮交接在此追加 PR、提交、验证命令、证据与未解决项。机器生成日志留在忽略目录。
 
@@ -77,7 +77,7 @@
 
 ## 2026-12-30　P4 普通会话权限面板（P4a 已合入，P4b 继续）
 
-- P4a 分支 `p4/ordinary`，[PR #10](https://github.com/ArmourPiercer1/dsh-session-guard/pull/10)，从 P3 `e82774b` 起，已合入 main（merge `16f11e8`）；工作树 `.artifacts/worktrees/p4-ordinary`。不视为 P4 完成。P4b 在分支 `p4b/permissions`、工作树 `.artifacts/worktrees/p4b-permissions`，从 `16f11e8` 起；尚无产品代码，未开 PR。
+- P4a 分支 `p4/ordinary`，[PR #10](https://github.com/ArmourPiercer1/dsh-session-guard/pull/10)，从 P3 `e82774b` 起，已合入 main（merge `16f11e8`）；工作树 `.artifacts/worktrees/p4-ordinary`。不视为 P4 完成。P4b 在分支 `p4b/permissions`、工作树 `.artifacts/worktrees/p4b-permissions`，从 `16f11e8` 起；草稿 [PR #11](https://github.com/ArmourPiercer1/dsh-session-guard/pull/11)。
 - 首个增量：`trust.details()`/激活 `details`/`GuardHostActivation.details`，owner 路由 `/dsh-session-guard/details`，既有面板在 Trusted 状态显示当前生效权限预览与 revision；`tests/p1/ordinary.mjs` 增加 5 项面板/路由断言（当前 26 项）。已做 `npm run build`、P1/P2 单测与 P1 ordinary。独立审查 `.artifacts/research/review-p4.md` 认为当前增量无 Blocker，可保留并并入后续 P4；F1/F2/F3/F5 实质关闭，F4/F6 部分修复（200-unavailable 提示/轮询重叠加固；fake-host 路由负例与真实 200-unavailable 用例留后续）。审查列出的三个 P4 High 设计前置项（信任作用域、候选预检/写入 CAS、ask→Officer 接线）尚未实现，详见 docs/p4。
 - P4b 首个增量：`readConfigCandidate` 纯候选解析、激活 `validatePolicy`、owner 路由 `/dsh-session-guard/policy-candidate`（候选预览/challenge，不写盘不确认）；`tests/p1/guard/config.test.ts` 与 `tests/p1/ordinary.mjs` 已加候选有效/无效验证（P1 ordinary 当前 28 项）。尚未有 policy read/save/CAS 写入和 UI 编辑器。
 - P4 仍待完成：右侧栏 `sidebarRightTabs` 权限面板（当前仍为 input dock）、初始配置创建与权限编辑、候选预检/差异/确认后写入、工作区级保存的受影响会话与并发/预期 revision 冲突、会话级与工作区级保存区分、P2 ask 到 Officer 路由及进度/真实接管 UI、完整 Firefox 回归与独立审查。详见 `docs/p4/permission-panel.md`。下一步完成 policy read/CAS save/确认写入和面板编辑，再做 trust scope、ask→Officer 与 Officer UI。

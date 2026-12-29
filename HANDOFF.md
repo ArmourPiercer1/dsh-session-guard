@@ -57,10 +57,10 @@
 - 普通会话回归：真实构建的 Guard tarball 安装到隔离 Web profile，真实 Firefox 选择“受限会话”（`dsh-guard-v040`），确认 `.dsh-guard/policy.yaml` 信任预览；模型工具集只有 `bash/grep/read`，允许 read 成功，workspace 未允许文件与策略文件 read 被 Guard 拒绝，bash 读未允许文件被沙箱拒绝（`No such file or directory`），未配置 write/edit/web 等工具不出现；宿主 permission 为 workspace-write，无 Full access。证据不含 launch token。
 - 未决：P1 版本 `0.0.0-p1`，不发布标签/附件；现有可安装版本仍是 Team 仓库 v0.4.0 的 Guard 包。P2 在 [PR #8](https://github.com/ArmourPiercer1/dsh-session-guard/pull/8) 实现中；P3 Officer、P4 完整 Web 配置面板、P5 Team 消费者和 P6 独立发布尚未实现。`packages/session-guard` 暂不入根 workspaces，避免开发树中插件管理器解析到未构建本地符号链接；真实安装测试用构建 tarball。
 
-## 2026-12-30　P2 审批与服务（进行中）
+## 2026-12-30　P2 审批与服务
 
-- 分支 `p2/service-approval`，草稿 [PR #8](https://github.com/ArmourPiercer1/dsh-session-guard/pull/8)，从 P1 合并提交 `40305f8` 起。工作树 `.artifacts/worktrees/p2-approval`。尚未合入 main、未发布。
+- 分支 `p2/service-approval`，[PR #8](https://github.com/ArmourPiercer1/dsh-session-guard/pull/8)，从 P1 合并提交 `40305f8` 起。工作树 `.artifacts/worktrees/p2-approval`。
 - 已实现：`packages/approval` 状态机（单次消费、重复消费唯一胜者、过期、执行期限后 `unknown`、callId 绑定、拒绝/取消/撤回、审计）；`ASK_EFFECTS` 共享支持表 + adapter 参数映射不变式；普通会话 ask 配置（`read`/`write` ask 路径、`execute`/`web` ask；不支持/冲突/无法映射参数时配置期或运行时拒绝）；审批/执行双快照；Guard `tools/pre-execute` 经宿主 `ctx.approval.request` 的用户审批与 `tools/guard` 一次性授权；`sessionGuard` 版本化服务（`establish`/`update`/`revoke`/`close`，只接受已信任会话、工具天花板、预期 revision 冲突、关闭后阻断并允许新 `establish`）；真实 Web 审批卡片 Allow once/Reject、不可用/取消/恶意 pre-execute 短路负例。
-- 当前验证：`npm run typecheck`（41 个源文件）、`npm run build`、`npm run p1:unit`、`npm run p2:unit`（approval 8 + config ask 3 + ask 支持面 3）、`npm run p1:ordinary`（21 项）、`npm run p2:gate`（31 项）、`npm run p2:service`（26 项）；P2 集成使用真实 Guard tarball、真实 Web 宿主、真实 approval/request、真实人类审批卡片、真实工具执行和 Firefox。CI `.github/workflows/p2-guard.yml` 已加入并在上一提交通过；待最终复跑。
+- 当前验证：`npm run typecheck`（41 个源文件）、`npm run build`、`npm run p1:unit`、`npm run p2:unit`（approval 8 + config ask 3 + ask 支持面 3）、`npm run p1:ordinary`（21 项）、`npm run p2:gate`（31 项）、`npm run p2:service`（26 项）；P2 集成使用真实 Guard tarball、真实 Web 宿主、真实 approval/request、真实人类审批卡片、真实工具执行和 Firefox。CI `.github/workflows/p2-guard.yml` 已加入，p2-guard、p1-guard、boundaries 与 experiment-a 在本分支全绿。
 - 独立审查（qiyuan-self/deepseek-v4.1-flash-1017，报告 `.artifacts/research/review-p2.md`，复审 `.artifacts/research/review-p2-followup.md`）已按发现修复并经复审“无残余 Blocker/High，可合入”：审批展示 command/file_path/url/pattern 并用 displayReason；真实 Web 卡片；共享 ask 表和参数映射不变式；guard 承重绕过负例；服务 trusted 校验、revoke/close 重建语义与更严格断言；文档不实表述。保留的边界：`revoke` 是消费者租约撤权，不删除用户策略信任；消费者天花板只拒绝调用、不隐藏模型工具列表；执行层按调用 grant 仍为后续硬化项，P2 采用 architecture 记录的 adapter pre-execute+guard 双闸，同进程受信插件直接调用工具定义属于第一版不防范围；跨进程并发消费、真实慢命令的过期/unknown 端到端尚缺，状态机单测覆盖到期与未知；批准文本截断、消费者崩溃时租约不自动释放、re-arm 恢复路径作为非阻塞遗留记录在 P2 文档。
-- 接手：待最终 `p2:verify`、PR CI 和复审通过后标记 ready-for-review 并合入；之后按 plan 进入 P3。
+- 接手：P2 已通过本地 `p2:verify`、复审和 CI；合入后按 plan 进入 P3。

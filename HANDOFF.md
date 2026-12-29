@@ -30,7 +30,7 @@
 
 ## 2026-12-30　P0 实验 B
 
-- [PR #4](https://github.com/ArmourPiercer1/dsh-session-guard/pull/4)，叠在 PR #3 的分支 `p0/approval-session`，提交 63b8a81（以 `git log` 为准）。只增加测试/证据与 CI 调整，没有运行时代码迁入、没有发布插件、不改 Team。CI 触发器改为所有 pull_request，以便叠层 PR 也运行工程检查与 P0 A/B。
+- [PR #4](https://github.com/ArmourPiercer1/dsh-session-guard/pull/4)，叠在 PR #3 的分支 `p0/approval-session`，提交 a8b9b13（实验 B 主体）及 9e91869（交接记录）。只增加测试/证据与 CI 调整，没有运行时代码迁入、没有发布插件、不改 Team。CI 触发器改为所有 pull_request，以便叠层 PR 也运行工程检查与 P0 A/B。
 - 验证命令：`npm run p0:b`（**93 项检查全部通过**）、`npm run p0:a`（102 项仍通过）、`npm test`、`unshare -rn npm run p0:b`。证据见[实验 B](docs/p0/experiment-b.md)。
 - 实测要点：独立 `p0-officer` 首步只含 `read_script, skill, structured_output`；读取两层脚本、加载登记技能、真实压缩事件与压缩模型请求、提交经宿主校验的结构化决定；父请求者阻塞期间 Officer 完成；父级 `danger-full-access` 会复制到子会话的 delegation 事件，Guard 在首步前追加 `sandbox/mode: read-only` 关闭继承；子审批钉 `never`，递归审批被拒绝；越界读/隐藏 write/bash/web_fetch/未登记技能/伪造凭据均被拒绝；取消、超时、用户接管丢弃迟到结果并移除子 Agent；SDK 拒绝直接 resume 子会话。
 - 未决：宿主 sandbox 只约束写入；P0 Officer 故意不挂 bash/Web，受限短进程与 OS 级网络/凭据隔离留 P1/P2；真实 Web 人类通道在 C；父级 Auto 未在 sdk-preset 挂载；Officer/审批代理为测试垫片。

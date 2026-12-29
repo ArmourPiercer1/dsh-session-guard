@@ -9,6 +9,8 @@ import type { Capability, Context, ToolKey } from '@dsh-session-guard/policy'
 import { readConfig, type GuardConfig } from './config.ts'
 import type { SandboxAvailability } from './preview.ts'
 import { createGuardTrust, type Challenge } from './trust.ts'
+import { createGuardSessionService } from './service.ts'
+export type { GuardSessionService, GuardLeaseView, GuardServiceResult } from './service.ts'
 
 export type TrustedWorkspace = Readonly<{ path: string; sessionIds: readonly string[] }>
 export type GuardActivationDeps = Readonly<{
@@ -29,9 +31,13 @@ export type GuardActivation = Readonly<{
   reload(): Challenge | undefined
   close(): void
   current(): boolean
+  inspect(): Readonly<{ trusted: boolean; revision: number }>
   ready(): Promise<void>
 }>
-export type GuardHostActivation = ManagedRegistration & ReviewPort & Readonly<{ close(): Promise<void> }>
+export type GuardHostActivation = ManagedRegistration & ReviewPort & Readonly<{
+  close(): Promise<void>
+  inspect(sessionId: string): Readonly<{ trusted: boolean; revision: number }>
+}>
 
 type WebName = 'web_search' | 'web_fetch'
 type Release = () => unknown
@@ -291,7 +297,17 @@ function makeEntry(
       throw error
     }
   }
-  return Object.freeze({ begin, accept, cancel, close, reload: begin, ready, current: () => current(true) })
+  const inspect = (): Readonly<{ trusted: boolean; revision: number }> => {
+    let revision = observed?.revision ?? 1
+    let trusted = false
+    try {
+      const config = trust.current()
+      revision = config.context.revision
+      trusted = confirmed === config && acquired && registration.owns(agent)
+    } catch { trusted = false }
+    return Object.freeze({ trusted, revision })
+  }
+  return Object.freeze({ begin, accept, cancel, close, reload: begin, ready, current: () => current(true), inspect })
 }
 
 export function createGuardActivation(
@@ -403,6 +419,7 @@ export async function activateGuard(host: Host, deps: GuardActivationDeps, exist
     accept(sessionId: string, challenge: Challenge) { requireOpen(); node(sessionId).activation.accept(challenge) },
     cancel(sessionId: string) { requireOpen(); node(sessionId).activation.cancel() },
     reload(sessionId: string) { requireOpen(); return checkWorkspace(sessionId).reload() },
+    inspect(sessionId: string) { requireOpen(); return ensure(sessionId).inspect() },
     close,
   })
 }
@@ -420,8 +437,11 @@ export function apply(ctx: Lifecycle) {
   const incarnation = Symbol()
   active.set(ctx, incarnation)
   let activation: GuardHostActivation | undefined
+  let service: { dispose(): void } | undefined
   const release = () => {
     if (active.get(ctx) === incarnation) active.delete(ctx)
+    service?.dispose()
+    service = undefined
     return activation?.close()
   }
   try {
@@ -446,6 +466,11 @@ export function apply(ctx: Lifecycle) {
     if (active.get(ctx) !== incarnation) return
     activation = await activateGuard(host, { ...(programs ? { programs } : {}), home, user: String(uid), hostId: randomUUID(), workspaces: () => registry.list() })
     if (active.get(ctx) !== incarnation) { await activation.close(); return }
+    const created = createGuardSessionService(host, activation)
+    service = created
+    const provide = (ctx as unknown as { provide?: (name: string, value: unknown) => void }).provide
+    if (typeof provide !== 'function') throw new Error('session guard service cannot be provided')
+    provide.call(ctx, 'sessionGuard', created.service)
     registerGuardRoutes(host as unknown as GuardWebHost, activation)
   }
 }

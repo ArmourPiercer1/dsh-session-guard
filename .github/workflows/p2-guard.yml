@@ -1,0 +1,29 @@
+name: P2 approvals and service
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  p2-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install -g pnpm@11.28.5
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+      - run: npm run p0:install
+      - run: npm run p0:browser
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm run p1:unit
+      - run: npm run p2:unit
+      - run: npm run p1:ordinary
+      - run: npm run p2:gate
+      - run: npm run p2:service

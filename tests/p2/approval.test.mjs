@@ -77,6 +77,16 @@ test('approval state machine', async t => {
     assert.equal(broker.consume(revoked, 7).ok, false)
   })
 
+  await t.test('a grant bound to a call cannot be consumed by another call', () => {
+    const broker = new ApprovalBroker()
+    const id = open(broker, { callId: 'call-a' })
+    assert.equal(broker.decide(id, 'allow-once', 10).ok, true)
+    const wrong = broker.consume(id, 11, 'call-b')
+    assert.equal(wrong.ok, false)
+    assert.equal(broker.get(id).state, 'allowed')
+    assert.equal(broker.consume(id, 12, 'call-a').ok, true)
+  })
+
   await t.test('audit records the real transition edges', () => {
     const broker = new ApprovalBroker()
     const id = open(broker, { deadline: 100 })

@@ -161,6 +161,9 @@ export class ApprovalBroker {
     if (!current.ok) return current
     const record = current.value
     if (record.state !== 'allowed') return { ok: false, error: failure('WRONG_STATE', 'approval grant is not available', record.state) }
+    if (record.request.callId !== undefined && callId !== record.request.callId) {
+      return { ok: false, error: failure('WRONG_STATE', 'approval grant belongs to a different call', record.state) }
+    }
     const executionDeadline = now + record.request.executionWindowMs
     const next: ApprovalRecord = Object.freeze({ ...record, state: 'consumed', consumedAt: now, executionDeadline })
     this.records.set(id, next)

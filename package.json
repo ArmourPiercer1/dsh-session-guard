@@ -7,7 +7,10 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test tests/engineering/*.test.mjs && node scripts/check.mjs"
+    "test": "node --test tests/engineering/*.test.mjs && node scripts/check.mjs",
+    "p0:install": "node scripts/p0-host.mjs install",
+    "p0:fingerprint": "node scripts/p0-host.mjs fingerprint",
+    "p0:a": "node tests/p0/experiment-a.mjs"
   },
   "devDependencies": {
     "typescript": "6.0.3"

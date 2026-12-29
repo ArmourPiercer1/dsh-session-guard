@@ -187,8 +187,16 @@ try {
   const cont = page.getByRole('button', { name: /Continue/i })
   if (await cont.count()) { await cont.first().click(); await wait(400) }
   const send = async text => {
-    await page.locator('[contenteditable="true"]').first().fill(text)
-    await page.getByRole('button', { name: /Send message/i }).first().click()
+    const composer = page.locator('[contenteditable="true"]').first()
+    const button = page.getByRole('button', { name: /Send message/i }).first()
+    // The composer can appear before its React handlers hydrate. Retry filling
+    // until the send button is enabled instead of racing hydration.
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await composer.fill(text)
+      await wait(250)
+      if (await button.isEnabled()) { await button.click(); return }
+    }
+    throw new Error('P3 harness: composer did not accept the prompt')
   }
   await send('P3-HELLO')
   await page.getByText('P3 parent hello done', { exact: true }).waitFor({ state: 'visible', timeout: 30_000 })

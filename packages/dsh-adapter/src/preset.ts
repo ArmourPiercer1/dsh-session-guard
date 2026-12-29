@@ -258,6 +258,7 @@ export async function registerPreset(ctx: Host, product: Product, authorizeWeb?:
   const backendType = id + '-' + globalThis.crypto.randomUUID()
   const readerHost: Host = {
     loader: ctx.loader,
+    ...(ctx.approval === undefined ? {} : { approval: ctx.approval }),
     agentPresets,
     agents: ctx.agents,
     fs: ctx.fs,

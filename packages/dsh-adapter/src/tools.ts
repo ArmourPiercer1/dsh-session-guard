@@ -9,9 +9,14 @@ import { hostWebOf, visibleMatches } from './visibility.ts'
 import { readRegular, type Options, type Result } from './calls.ts'
 import { BINDING, FS, presetBinding } from './preset-binding.ts'
 import { releaseQueue } from './session-lease.ts'
+import { ApprovalBroker } from '@dsh-session-guard/approval'
+import { decide } from '@dsh-session-guard/policy'
+import { approvalEffectsFor, approvalSummaryFor } from './approval-input.ts'
 
 type NativeName = ProgramName | Mutation
 const READ = 'read', WEB = 'web'
+const APPROVAL_WINDOW_MS = 120_000
+const APPROVAL_EXECUTION_WINDOW_MS = 30 * 60_000
 
 export type Reader = {
   provider: object; install(native: unknown, programs: ReadonlyMap<string, object>): void; ready(agent: Agent): Promise<void>;
@@ -49,6 +54,9 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
   if (!id) throw new Error('invalid managed reader')
   if (authorizeWeb !== undefined && typeof authorizeWeb !== 'function') throw new Error('invalid web policy')
   const calls = webLifetime(), machines = nativeLifetime(programs)
+  const approvals = new ApprovalBroker()
+  const approvedCalls = new WeakSet<Execution>()
+  const approvedRequests = new WeakMap<Execution, string>()
   let installed: ReadonlyMap<string, object> = new Map()
   let terminals: TerminalService | undefined
   const leases = new Map<Agent, Lease>(), states = new WeakMap<Agent, State>()
@@ -57,7 +65,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
   const pins = new WeakMap<Lease, () => void>()
   let suspended = false, closed = false, applied = false, enabled = false, sequence = 0
   let generation: Generation | undefined, native: { value: unknown } | undefined
-  let stopGuard: unknown, stopExecute: unknown, stopPreStep: unknown
+  let stopGuard: unknown, stopExecute: unknown, stopPreStep: unknown, stopPreExecute: unknown, stopResult: unknown
 
   const { runtime, ordinary, handoff, handedOff, ours } = presetBinding(ctx, id, product, () => generation)
   function environment(agent: Agent, gen: Generation, readVisible: boolean, webNames: readonly WebName[], commands: readonly NativeName[]): boolean {
@@ -85,6 +93,102 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     try {
       return lease.authorizedWeb.every(name => pinned.has(name) && ctx.tools.get(name, agent) === pinned.get(name))
     } catch { return false }
+  }
+  type ApprovalNeed = Readonly<{
+    summary: string; reason: string; details: string
+    displayReason: Readonly<{ en: string; zh: string }>
+  }>
+  type ApprovalRequirement =
+    | Readonly<{ kind: 'ask'; need: ApprovalNeed }>
+    | Readonly<{ kind: 'deny'; reason: string }>
+  function hasAskRules(rules: Readonly<{ read?: { ask?: readonly string[] }; write?: { ask?: readonly string[] }; execute?: string; web?: string }>): boolean {
+    return (rules.read?.ask?.length ?? 0) > 0 || (rules.write?.ask?.length ?? 0) > 0 || rules.execute === 'ask' || rules.web === 'ask'
+  }
+  function approvalRequirement(lease: Lease, exec: Execution): ApprovalRequirement | undefined {
+    if (exec.host) return undefined
+    const snapshot = lease.binding.approvalSnapshot
+    if (snapshot === undefined) return undefined
+    const tool = snapshot.tools.find(item => item.capability.key.name === exec.name)
+    if (tool === undefined) return undefined
+    const asks = hasAskRules(tool.template)
+    if (!asks) return undefined
+    const effects = approvalEffectsFor(exec.name, exec.arguments)
+    if (effects === undefined) {
+      // A policy carries ask rules, but this call cannot be mapped to exact
+      // effects. Never fall back to an unapproved session-level allow.
+      return { kind: 'deny', reason: `guard cannot determine approval scope for ${exec.name}` }
+    }
+    try {
+      const decision = decide(snapshot, { context: lease.context, key: tool.capability.key, effects })
+      if (decision.verdict !== 'ask') return undefined
+      const summary = approvalSummaryFor(exec.name, exec.arguments)
+      const reason = `Guard requires approval for ${exec.name}: ${summary} — ${decision.reason}`
+      const displayReason = Object.freeze({
+        en: `Guard requests approval for ${exec.name}. ${summary}. Policy: ${decision.reason}`,
+        zh: `会话守卫请求批准 ${exec.name}：${summary}。策略：${decision.reason}`,
+      })
+      return { kind: 'ask', need: Object.freeze({ summary, reason, details: JSON.stringify({ summary, policy: decision.reason }), displayReason }) }
+    } catch { return { kind: 'deny', reason: `guard approval evaluation failed for ${exec.name}` } }
+  }
+  async function preExecute(exec: Execution, next: () => Promise<unknown>): Promise<unknown> {
+    if (!enabled || closed) return next()
+    const lease = leases.get(exec.agent)
+    if (lease === undefined || !validLease(exec.agent, lease)) return next()
+    // Do not ask the human about a call the owned reader would refuse anyway.
+    const webName = isWebName(exec.name) ? exec.name : undefined
+    if (webName !== undefined && !lease.authorizedWeb.includes(webName)) return next()
+    if (exec.name === READ && (!lease.readVisible || exec.host)) return next()
+    if (exec.name === 'write' || exec.name === 'edit' || exec.name === 'grep' || exec.name === 'glob' || exec.name === 'bash') {
+      if (exec.host || !lease.pinned.includes(exec.name) || exec.definition !== installed.get(exec.name)) return next()
+    }
+    const requirement = approvalRequirement(lease, exec)
+    if (requirement === undefined) return next()
+    if (requirement.kind === 'deny') return { kind: 'deny', reason: requirement.reason }
+    const need = requirement.need
+    const now = Date.now()
+    const opened = approvals.open({
+      sessionId: lease.context.subject.session, generation: lease.context.subject.generation,
+      revision: lease.context.revision, tool: exec.name,
+      ...(exec.callId === undefined ? {} : { callId: exec.callId }),
+      reason: need.reason, details: need.details, createdAt: now, deadline: now + APPROVAL_WINDOW_MS, executionWindowMs: APPROVAL_EXECUTION_WINDOW_MS,
+    })
+    if (!opened.ok) return { kind: 'deny', reason: `guard approval unavailable: ${opened.error.message}` }
+    const id = opened.value.request.id
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => { timedOut = true; controller.abort() }, APPROVAL_WINDOW_MS)
+    const signal = exec.signal === undefined ? controller.signal : AbortSignal.any([exec.signal, controller.signal])
+    let outcome: 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable' = 'unavailable'
+    try {
+      if (ctx.approval === undefined) outcome = 'unavailable'
+      else outcome = await ctx.approval.request({
+        agent: exec.agent, toolName: exec.name, ...(exec.callId === undefined ? {} : { callId: exec.callId }),
+        reason: need.reason, displayReason: need.displayReason, signal,
+      })
+    } catch { outcome = 'unavailable' } finally { clearTimeout(timer) }
+    const at = Date.now()
+    if (outcome === 'allowed-once' && !timedOut && at < now + APPROVAL_WINDOW_MS) {
+      const decision = approvals.decide(id, 'allow-once', at, 'host')
+      if (decision.ok) {
+        const consumed = approvals.consume(id, at, exec.callId)
+        if (consumed.ok) {
+          approvedCalls.add(exec)
+          approvedRequests.set(exec, id)
+          return next()
+        }
+      }
+    }
+    if (timedOut || at >= now + APPROVAL_WINDOW_MS) approvals.sweep(at)
+    else if (outcome === 'rejected' || outcome === 'unavailable') approvals.decide(id, 'deny', at, 'host')
+    else if (outcome === 'cancelled') approvals.decide(id, 'cancel', at, 'host')
+    return { kind: 'deny', reason: outcome === 'cancelled' || timedOut ? 'guard approval cancelled' : 'guard approval denied' }
+  }
+  function toolResult(exec: Execution, result: unknown): void {
+    const id = approvedRequests.get(exec)
+    if (id === undefined) return
+    approvedRequests.delete(exec)
+    const failed = record(result) && result.isError === true
+    approvals.settle(id, failed ? 'failed' : 'executed', Date.now())
   }
   function live(exec: Execution, state: Generation['state']): Lease | undefined {
     if (exec.host || !state.active || closed) return undefined
@@ -194,6 +298,8 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
           return webName === undefined ? DENIED : WEB_DENIED
         }
         if (!admitted(lease)) return DENIED
+        const approval = approvalRequirement(lease, exec)
+        if (approval !== undefined && (approval.kind === 'deny' || !approvedCalls.has(exec))) return approval.kind === 'deny' ? approval.reason : 'managed approval required'
         if (webName !== undefined) return webCall(lease, lease.generation.state, exec, webName) ? undefined : WEB_DENIED
         if (exec.name === 'write' || exec.name === 'edit' || exec.name === 'grep' || exec.name === 'glob' || exec.name === 'bash') {
           return !exec.host && lease.pinned.includes(exec.name) && exec.definition === installed.get(exec.name)
@@ -438,7 +544,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     if (closed || native !== undefined) throw new Error('managed reader already installed')
     if (!present(value)) refuse()
     if (authorizeWeb && !hostWebOf(ctx)) refuseWeb()
-    let first: unknown, second: unknown, stepped: unknown
+    let first: unknown, second: unknown, stepped: unknown, preExecuteHook: unknown, resultHook: unknown
     try {
       first = ctx.tools.guard((exec: Execution): string | undefined => guard(exec))
       if (typeof first !== 'function') throw new Error('managed guard has no disposer')
@@ -458,12 +564,17 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       // Root pre-step rejects mounted private agents before attach; an agent-scoped pin is installed too late.
       stepped = (ctx as unknown as HostScope).on('agent/pre-step', (...args: unknown[]): unknown => onPreStep(args))
       if (typeof stepped !== 'function') throw new Error('managed pre-step has no disposer')
+      preExecuteHook = ctx.on('tools/pre-execute', (exec, next) => preExecute(exec, next))
+      if (typeof preExecuteHook !== 'function') throw new Error('managed pre-execute has no disposer')
+      resultHook = ctx.on('tools/result', (exec, result) => toolResult(exec, result))
+      if (typeof resultHook !== 'function') throw new Error('managed result hook has no disposer')
       native = { value }
       installed = defs
       enabled = true
       stopGuard = first; stopExecute = second; stopPreStep = stepped
+      stopPreExecute = preExecuteHook; stopResult = resultHook
     } catch (error) {
-      quiet(stepped); quiet(second); quiet(first)
+      quiet(resultHook); quiet(preExecuteHook); quiet(stepped); quiet(second); quiet(first)
       throw error
     }
   }
@@ -475,6 +586,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
   function suspend(): Promise<void> {
     suspended = true
     if (generation) { generation.state.active = false; revokeGeneration(generation) }
+    approvals.sweep(Number.MAX_SAFE_INTEGER)
     return Promise.all([calls.suspend(), machines.drain(terminals), ...pending()]).then(() => undefined)
   }
   function close(): void {
@@ -486,10 +598,12 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       revokeGeneration(gen)
     }
     const priorGuard = stopGuard, priorExecute = stopExecute, priorPreStep = stopPreStep
-    stopGuard = stopExecute = stopPreStep = undefined
+    const priorPreExecute = stopPreExecute, priorResult = stopResult
+    stopGuard = stopExecute = stopPreStep = stopPreExecute = stopResult = undefined
     native = undefined
     terminals = undefined
-    quiet(priorPreStep); quiet(priorExecute); quiet(priorGuard)
+    approvals.sweep(Number.MAX_SAFE_INTEGER)
+    quiet(priorResult); quiet(priorPreExecute); quiet(priorPreStep); quiet(priorExecute); quiet(priorGuard)
   }
   async function ready(agent: Agent): Promise<void> {
     const lease = leases.get(agent)

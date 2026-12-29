@@ -64,7 +64,7 @@ tools:
   const invalid = (yaml: string, field: RegExp): void => { writeFileSync(file, yaml); assert.throws(() => readConfig(ctx(), caps), field) }
   invalid('version: 1\ntools: {\n', /field policy:/)
   invalid('version: 1\ntools:\n  read:\n    read:\n      allow: [src]\n    extra: deny\n', /field policy\.tools\.read:/)
-  invalid('version: 1\ntools:\n  web_search:\n    web: ask\n', /field policy\.tools\.web_search\.web:/)
+  invalid('version: 1\ntools:\n  grep:\n    read:\n      allow: [src]\n      ask: [docs]\n', /field policy\.tools\.grep\.read\.ask:/)
   invalid('version: 1\ntools:\n  read:\n    read:\n      default: ask\n', /field policy\.tools\.read\.read\.default:/)
   invalid('version: 1\ntools:\n  read:\n    write:\n      allow: [build]\n', /field policy\.tools\.read\.write:/)
   invalid(`version: 1\ntools:\n  read:\n    read:\n      allow: [src, ${JSON.stringify(privateHome)}]\n`, /field policy\.tools\.read\.read\.allow\[1\]:/)

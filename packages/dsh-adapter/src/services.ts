@@ -13,10 +13,19 @@ export type Agent = Readonly<{
   id:string; ctx:HostScope
   session:{id:string; header:{cwd?:string; agentPreset?:string}}
 }>
-export type Execution = Readonly<{agent:Agent; name:string; host?:unknown; definition?:unknown; signal?:AbortSignal}>
+export type Execution = Readonly<{agent:Agent; name:string; host?:unknown; definition?:unknown; signal?:AbortSignal; callId?:string; arguments?:unknown}>
 export type WorkspaceRoot = Readonly<{ path:string; sessionIds:readonly string[] }>
 export type WorkspaceRegistry = Readonly<{ list():readonly WorkspaceRoot[] }>
+export type ApprovalHost = Readonly<{
+  request(request: {
+    agent: Agent; toolName: string; callId?: string; reason?: string
+    displayReason?: Readonly<{ en: string; readonly [locale: string]: string }>
+    signal?: AbortSignal
+  }): Promise<'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'>
+}>
+
 export type Host = {
+  approval?: ApprovalHost
   loader: {
     builtins: Record<string,unknown>
     import?: (name: string, getOuterStack?: (...args: unknown[]) => unknown) => Promise<unknown>
@@ -48,11 +57,13 @@ export type Host = {
     guard(check:(exec:Execution)=>string|undefined):()=>void
   }
   on(event:'tools/execute', handler:(exec:Execution,next:()=>Promise<unknown>)=>Promise<unknown>):()=>void
+  on(event:'tools/pre-execute', handler:(exec:Execution,next:()=>Promise<unknown>)=>Promise<unknown>):()=>void
+  on(event:'tools/result', handler:(exec:Execution,result:unknown)=>unknown):()=>void
   on(event:'agent-preset/selected',handler:(id:string)=>void):()=>void
   on(event:'dispose', handler:()=>void|Promise<void>):()=>void
 }
 export type Binding = Readonly<{
-  context:Context; snapshot:Snapshot; key:ToolKey; service:string
+  context:Context; snapshot:Snapshot; approvalSnapshot?: Snapshot; key:ToolKey; service:string
   web?: Readonly<Partial<Record<WebName,ToolKey>>>
   current?: ()=>boolean
 }>

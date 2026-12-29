@@ -26,19 +26,22 @@ const peers = {
 const packages = new Map(Object.entries({
   policy: { uses: [] },
   execution: { uses: ['policy'] },
-  'dsh-adapter': { uses: ['policy', 'execution'] },
-  'session-guard': { uses: ['policy', 'execution', 'dsh-adapter'] },
+  'dsh-adapter': { uses: ['policy', 'execution', 'approval'] },
+  approval: { uses: [] },
+  'session-guard': { uses: ['policy', 'execution', 'dsh-adapter', 'approval'] },
 }))
 const packageBuiltins = new Map(Object.entries({
   policy: new Set(['node:crypto']),
   execution: 'all',
   'dsh-adapter': 'all',
+  approval: 'all',
   'session-guard': 'all',
 }))
 const packagePeers = new Map(Object.entries({
   policy: new Set(),
   execution: new Set(),
   'dsh-adapter': new Set(),
+  approval: new Set(),
   'session-guard': new Set(['yaml', '@deepseek-ai/dsh-home-paths']),
 }))
 

@@ -1,4 +1,5 @@
 export { compilePolicy } from './compile.ts'
+export { ASK_EFFECTS, askEffectsFor, supportsAsk } from './ask.ts'
 export type { Snapshot } from './compile.ts'
 export { decide, launchRequirements } from './decide.ts'
 export { canonicalPath, compilePaths, coversPath, matchPath } from './resources.ts'

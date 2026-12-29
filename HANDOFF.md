@@ -10,7 +10,7 @@
 
 ## 下一步
 
-依次读[体验](docs/product.md)、[架构](docs/architecture.md)和[计划](docs/plan.md)。P0 实验 A、B、C 已通过，见下文。下一项是实验 D：不装 Guard 的原生 Team。通过前不迁移 Team，不声明新版本可用。
+依次读[体验](docs/product.md)、[架构](docs/architecture.md)和[计划](docs/plan.md)。P0 实验 A、B、C、D 已通过，见下文；A/B/C 已合入 main，D 在 PR #6。下一项按计划进入 P1 独立运行基线；P0 阶段不发布产品，P1 不提前发布。
 
 每轮交接在此追加 PR、提交、验证命令、证据与未解决项。机器生成日志留在忽略目录。
 
@@ -37,8 +37,15 @@
 
 ## 2026-12-30　P0 实验 C
 
-- [PR #5](https://github.com/ArmourPiercer1/dsh-session-guard/pull/5)，分支 `p0/human-entry`，提交 c57147b。PR #3（A）和 PR #4（B）已合入 main（2026-12-29T18:40Z 左右）；本 PR 带 C 与跨 A/B/C 硬化，CI 本机前运行中。没有运行时代码迁入、不发布插件、不改 Team。
+- [PR #5](https://github.com/ArmourPiercer1/dsh-session-guard/pull/5)，分支 `p0/human-entry`，提交 c57147b，已合入 main（merge 9e71bf9）。PR #3（A）和 PR #4（B）也在 2026-12-29T18:40Z 左右合入 main；本 PR 带 C 与跨 A/B/C 硬化。没有运行时代码迁入、不发布插件、不改 Team。
 - 验证命令：`npm run p0:a`（102 项）、`npm run p0:b`（95 项）、`npm run p0:c`（**44 项**）、`npm test`、`node scripts/check.mjs`；A/B 曾在本机无网络命名空间中通过，C 在只开 loopback 的 `unshare -rn` 中通过。证据见[实验 C](docs/p0/experiment-c.md)。
 - 宿主摘要在 `tests/p0/host-lock.json` 固定完整传递依赖；`npm run p0:install` 用 `npm ci` 重放并核对 lock SHA `e290539a…`、bin SHA `d35e3bd5…`，实际安装 389 个 `@deepseek-ai/*` 包（npm 跳过一个 optional LibreOffice 平台包）。
 - 实测要点：新建会话选择“强化管控”；右侧栏 Guard 面板随会话切换显示 A=guard-strict / B=standard 与对应权限/工具集；待办出现和配置变更不抢焦点；等待期间可操作/新建 B，A 待办保留；Allow 后模型继续；重复决定 409、跨会话 409、配置 revision 变更后 stale 卡片 409 且 UI 报错；管理端点 401（无 Cookie）/403（Cookie 无页面 nonce）/200（页面 nonce）；标准会话模型直接调用 `guard_decide` 为 unknown tool，bash curl 为 HTTP:401；启动 token 未落盘。
 - 未决：本机 Chromium headless 对宿主 Web UI 主线程不可响应，真实浏览器验收使用 Firefox headless（真实 Firefox）；正式浏览器组合留 P4/P6。C 的 nonce 是进程级页面能力，不是每名人强认证；内建 Trajectory 未改，审批摘要是同 view 环的 Guard Audit 视图；真实 Web user-approval 卡片与多用户 nonce 隔离留 P2/P4。管理、面板、审批状态机是接口测试垫片。
+
+## 2026-12-30　P0 实验 D
+
+- [PR #6](https://github.com/ArmourPiercer1/dsh-session-guard/pull/6)，分支 `p0/native-team`，提交 5cd9684。Team 固定 v0.4.0 正式发布附件（标签 `v0.4.0`，提交 67957acd751c8b33e0b2863cdf277aed9ffc1b24，附件 SHA-256 `304796e8…`）；Team 包只下载到忽略目录，不导入本仓运行时代码。没有 Guard 产品包、没有发布、不改 Team。
+- 验证命令：`npm run p0:team`、`npm run p0:d`（**39 项通过**；Team 包缓存后在仅 loopback 的 `unshare -rn` 重跑通过）、`npm test`（5 项）、A/B/C 重跑（102/95/44 通过）。CI 需要 `pnpm` 完成 Team profile 安装，工作流已装 pnpm 11.28.5。
+- 实测要点：profile 只装 `dsh-agent-team@0.4.0`；非空 `teamHardEnvelope.rules` 蓝图被 Team 以 `TEAM_POLICY_UNAVAILABLE` 拒绝，同蓝图空规则可预览，取消后正常建团；原生 Team 建团/加 Researcher/Leader `team_delegate`/成员 progress+send_message+`team_finish`/Leader `team_collect` 得到 `P0 finished`；成员越界 `read` 返回 `managed read refused`；Team Leader/Member 的宿主 permission 都是 workspace-write、无 Full access；角色/实际模型工具无 bash/write/plugin/cordis/subagent 等；Team 事件有 assign/finish 和 message.delivered。
+- 未决：Team v0.4.0 是独立产品，D 不是新 Guard 已接管 Team（P5）；未构造/导入 Team v0.3.6 旧库或旧 Guard 强化团队数据；未覆盖 Team 蓝图审批通道、外部工具/网络、多成员并发、Operator 实例和重启恢复；Team 自己的执行层不是 Guard 执行后端。

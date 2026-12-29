@@ -1,0 +1,12 @@
+{
+  "name": "@dsh-session-guard/execution",
+  "version": "0.0.0-p1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/session.ts"
+  },
+  "dependencies": {
+    "@dsh-session-guard/policy": "file:../policy"
+  }
+}

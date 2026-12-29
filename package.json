@@ -1,5 +1,5 @@
 {
-  "name": "dsh-session-guard",
+  "name": "dsh-session-guard-workspace",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -15,9 +15,23 @@
     "p0:browser": "node scripts/p0-browser.mjs install",
     "p0:c": "node tests/p0/experiment-c.mjs",
     "p0:team": "node scripts/p0-team.mjs",
-    "p0:d": "node tests/p0/experiment-d.mjs"
+    "p0:d": "node tests/p0/experiment-d.mjs",
+    "build": "node scripts/build.mjs",
+    "typecheck": "node scripts/typecheck.mjs",
+    "p1:unit": "node --test tests/p1/guard/config.test.ts tests/p1/guard/trust.test.ts tests/p1/guard/guard-backend-validation.test.mjs",
+    "p1:ordinary": "node tests/p1/ordinary.mjs",
+    "p1:verify": "npm run typecheck && npm run build && npm run p1:unit && npm run p1:ordinary"
   },
   "devDependencies": {
-    "typescript": "6.0.3"
-  }
+    "@deepseek-ai/dsh-home-paths": "0.3.0-rc.1",
+    "@types/node": "22.20.1",
+    "rolldown": "1.2.6",
+    "typescript": "6.0.3",
+    "yaml": "2.9.0"
+  },
+  "workspaces": [
+    "packages/policy",
+    "packages/execution",
+    "packages/dsh-adapter"
+  ]
 }

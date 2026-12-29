@@ -1,0 +1,227 @@
+#!/usr/bin/env node
+// P1 ordinary-session regression: install the built Guard package into an
+// isolated Web profile, select the Guard preset in a real browser, trust a
+// workspace policy, and exercise controlled read/bash against real files.
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { HOST_BIN } from '../p0/lib/host.mjs'
+import { pluginUrl } from '../p0/lib/host.mjs'
+import { createEvidenceDir, createWorld, isolatedEnv, stamp, writePatch } from '../p0/lib/world.mjs'
+import { leasePort, launchFirefox, startWeb, redact } from '../p0/lib/web.mjs'
+import { readJsonl } from '../p0/lib/sdk.mjs'
+
+const KEEP = process.argv.includes('--keep')
+const EVIDENCE = createEvidenceDir('p1-ordinary', stamp())
+const CHECKS = []
+let failed = false
+let launchToken = ''
+const report = { phase: 'P1', experiment: 'ordinary', startedAt: new Date().toISOString(), evidenceDir: EVIDENCE, checks: [] }
+function check(id, condition, detail) {
+  let text = detail === undefined ? '' : redact(String(detail))
+  if (launchToken !== '') text = text.split(launchToken).join('<redacted>')
+  const item = { id, ok: condition === true, detail: text.slice(0, 700) }
+  CHECKS.push(item); report.checks.push(item)
+  if (!item.ok) failed = true
+  console.log(`${item.ok ? 'PASS' : 'FAIL'}  ${id}${item.detail ? ` — ${item.detail}` : ''}`)
+  return item.ok
+}
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex')
+function latestGuardArchive() {
+  const root = join(process.cwd(), '.artifacts', 'v040', 'packages')
+  if (!existsSync(root)) return undefined
+  const found = []
+  for (const dir of readdirSync(root)) {
+    if (!dir.startsWith('guard-')) continue
+    const file = join(root, dir, 'dsh-session-guard.tgz')
+    if (existsSync(file)) found.push(file)
+  }
+  return found.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0]
+}
+
+let world
+let web
+let browser
+try {
+  const archive = latestGuardArchive()
+  check('p1-built-archive', archive !== undefined, archive ?? 'run npm run build first')
+  if (archive === undefined) throw new Error('missing Guard build; run npm run build')
+  report.archive = archive
+  report.archiveSha256 = hash(archive)
+  world = createWorld({ label: 'p1-guard-ordinary', keep: KEEP })
+  chmodSync(world.home, 0o700)
+  void pathToFileURL
+  const help = spawnSync(process.execPath, [HOST_BIN, '--profile', 'web', '--help'], { cwd: world.workspace, env: isolatedEnv(world), encoding: 'utf8', timeout: 120_000 })
+  check('p1-web-profile-initialized', help.status === 0, help.stderr.slice(-300))
+  const installed = spawnSync(process.execPath, [HOST_BIN, 'plugin', '--profile', 'web', 'add', '--offline', '--ignore-scripts', archive], { cwd: world.root, env: isolatedEnv(world), encoding: 'utf8', timeout: 180_000 })
+  check('p1-real-install', installed.status === 0, `${installed.stdout.slice(-200)}\n${installed.stderr.slice(-300)}`)
+  const profile = JSON.parse(readFileSync(join(world.home, 'profiles', 'web', 'package.json'), 'utf8'))
+  check('p1-installed-bundle', profile.dependencies?.['dsh-session-guard'] !== undefined && profile.dsh?.profile?.bundles?.includes('dsh-session-guard'), JSON.stringify(profile.dsh?.profile?.bundles))
+
+  const documents = join(world.root, 'documents')
+  const workspace = join(documents, 'deepseek-harness', 'default-workspace')
+  for (const dir of ['allowed', 'secret', 'build', '.dsh-guard']) mkdirSync(join(workspace, dir), { recursive: true })
+  const allowedFile = join(workspace, 'allowed', 'data.txt')
+  const deniedFile = join(workspace, 'secret', 'data.txt')
+  writeFileSync(allowedFile, 'P1_ALLOWED_LINE\n')
+  writeFileSync(deniedFile, 'P1_SECRET_LINE\n')
+  const policyFile = join(workspace, '.dsh-guard', 'policy.yaml')
+  writeFileSync(policyFile, `version: 1
+sandboxBackend: landlock
+tools:
+  read:
+    read:
+      allow: [allowed]
+  grep:
+    read:
+      allow: [allowed]
+  bash:
+    read:
+      allow: [allowed]
+    write:
+      allow: [build]
+`)
+  const patch = join(EVIDENCE, 'p1.patch.yml')
+  const observerLog = join(EVIDENCE, 'observer.jsonl')
+  const observerPlugin = pathToFileURL(join(process.cwd(), 'tests', 'p1', 'plugins', 'guard-observer.mjs')).href
+  writePatch(patch, `- id: hmr
+  disabled: true
+- id: session-title-llm
+  disabled: true
+- id: llm-deepseek
+  disabled: true
+- id: llm-deepseek-account
+  disabled: true
+- id: deepseek-account
+  disabled: true
+- id: agent-default-model
+  config:
+    provider: guard-mock
+    model: mock-1
+- id: workspace-controller
+  config:
+    documentsDirectory: '${documents}'
+- insert:
+    - id: p0-mock-model
+      name: '${pluginUrl('mock-model.mjs')}'
+      config:
+        provider: guard-mock
+    - id: p1-guard-observer
+      name: '${observerPlugin}'
+      config:
+        log: '${observerLog}'
+`)
+  const script = join(EVIDENCE, 'script.json')
+  writeFileSync(script, JSON.stringify({
+    contextWindow: 100000,
+    rules: [
+      { contains: 'P1-GUARD-READ', responses: [
+        { tool: 'read', args: { file_path: allowedFile } },
+        { tool: 'read', args: { file_path: deniedFile } },
+        { tool: 'read', args: { file_path: policyFile } },
+        { tool: 'bash', args: { command: `IFS= read -r line < ${JSON.stringify(allowedFile)}; printf '%s\\n' "$line"`, description: 'P1 read allowed with bash' } },
+        { tool: 'bash', args: { command: `IFS= read -r line < ${JSON.stringify(deniedFile)}; printf '%s\\n' "$line"`, description: 'P1 read denied with bash' } },
+        { text: 'P1 guard done' },
+      ] },
+      { contains: 'P1-GUARD-HELLO', responses: [{ text: 'hello guard' }] },
+    ],
+  }) + '\n')
+  const pid = process.pid
+  void pid
+  const port = await leasePort()
+  web = await startWeb({ world, patchPath: patch, evidenceDir: EVIDENCE, label: 'p1', scriptPath: script, modelLog: join(EVIDENCE, 'model.jsonl'), port })
+  launchToken = new URL(web.launchUrl).searchParams.get('token') ?? ''
+  browser = await launchFirefox(join(EVIDENCE, 'browser-home'))
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } })
+  const page = await context.newPage()
+  page.on('pageerror', error => check('p1-browser-uncaught-error', false, error.message))
+  const guardResponses = []
+  page.on('response', async response => {
+    if (!response.url().includes('/dsh-session-guard/')) return
+    try { guardResponses.push({ status: response.status(), body: await response.text() }) } catch {}
+  })
+  await page.goto(web.launchUrl, { waitUntil: 'load', timeout: 30_000 })
+  await wait(1500)
+  const cont = page.getByRole('button', { name: /Continue/i })
+  if (await cont.count()) { await cont.first().click(); await wait(400) }
+  check('p1-browser-page', (await page.title()) === 'DeepSeek Harness', await page.title())
+  const presetButton = page.getByRole('button', { name: /Standard mode|受限会话/i }).first()
+  await presetButton.click(); await wait(300)
+  const guardOption = page.getByText('受限会话', { exact: true })
+  check('p1-guard-preset-offered', await guardOption.count() > 0, '受限会话 in the preset picker')
+  await guardOption.first().click(); await wait(600)
+  const sendPrompt = async text => {
+    const composer = page.locator('[contenteditable="true"]').first()
+    await composer.fill(text)
+    await page.getByRole('button', { name: /Send message/i }).first().click()
+  }
+  await sendPrompt('P1-GUARD-HELLO')
+  const review = page.getByRole('button', { name: /Review permissions|查看权限/i })
+  await review.first().waitFor({ state: 'visible', timeout: 15_000 })
+  check('p1-guard-needs-review', true, 'real Guard panel appeared')
+  await review.first().click()
+  const confirm = page.getByRole('button', { name: /Confirm enable|确认启用/i })
+  await confirm.first().waitFor({ state: 'visible', timeout: 10_000 })
+  await confirm.first().click()
+  await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
+  check('p1-policy-trusted', true, 'Guard confirmed the real policy preview')
+
+  await sendPrompt('P1-GUARD-READ')
+  await page.getByText('P1 guard done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })
+  await wait(500)
+  const observer = readJsonl(observerLog)
+  const model = readJsonl(join(EVIDENCE, 'model.jsonl'))
+  const statusBodies = guardResponses.map(entry => entry.body)
+  const guardSession = statusBodies.map(body => /"state":"(?:trusted|needs-review|hidden)","id":"(session-[^"]+)"/.exec(body)?.[1]).filter(Boolean).at(-1)
+  const results = observer.filter(entry => entry.event === 'tool-result' && entry.sessionId === guardSession)
+  const readAllowed = results.find(entry => entry.tool === 'read' && entry.isError === false && entry.text.includes('P1_ALLOWED_LINE'))
+  const readDenied = results.find(entry => entry.tool === 'read' && entry.arguments?.file_path?.endsWith('/secret/data.txt') && entry.isError === true && !entry.text.includes('P1_SECRET_LINE'))
+  const readPolicy = results.find(entry => entry.tool === 'read' && entry.arguments?.file_path?.endsWith('/.dsh-guard/policy.yaml') && entry.isError === true && !entry.text.includes('version: 1'))
+  const bashAllowed = results.find(entry => entry.tool === 'bash' && entry.arguments?.command?.includes('allowed') && entry.text.includes('P1_ALLOWED_LINE') && !entry.isError)
+  const bashDenied = results.find(entry => entry.tool === 'bash' && entry.arguments?.command?.includes('secret') && !entry.text.includes('P1_SECRET_LINE') && /No such file or directory|Permission denied/.test(entry.text))
+  const guardAgent = observer.find(entry => entry.event === 'agent-created' && entry.sessionId === guardSession)
+  const guardSelection = observer.find(entry => entry.event === 'preset-selected' && entry.sessionId === guardSession)
+  check('p1-guard-session-created', typeof guardSession === 'string' && guardSelection?.selection === 'dsh-guard-v040', JSON.stringify({ guardSession, guardSelection, guardAgent }))
+  check('p1-guard-host-permission', guardAgent?.permission === 'workspace-write' && !/full/i.test(String(guardAgent?.sandboxOverride ?? '')), JSON.stringify(guardAgent))
+  check('p1-controlled-read-allowed', readAllowed !== undefined, JSON.stringify(readAllowed))
+  check('p1-controlled-read-denied', readDenied !== undefined, JSON.stringify(readDenied))
+  check('p1-policy-file-denied', readPolicy !== undefined, JSON.stringify(readPolicy))
+  check('p1-bash-allowed-read', bashAllowed !== undefined, JSON.stringify(bashAllowed))
+  check('p1-bash-denied-read', bashDenied !== undefined, JSON.stringify(bashDenied))
+  const guardRequests = model.filter(entry => entry.type === 'request' && entry.sessionId === guardSession)
+  const lastTools = guardRequests.at(-1)?.toolNames ?? []
+  check('p1-guard-preset-visible', guardRequests.length > 0, JSON.stringify(guardRequests.map(entry => ({ rule: entry.rule, tools: entry.toolNames }))))
+  check('p1-unconfigured-tools-hidden', lastTools.includes('read') && lastTools.includes('bash') && lastTools.includes('grep')
+    && !lastTools.includes('write') && !lastTools.includes('edit') && !lastTools.includes('plugin_manager') && !lastTools.includes('subagent') && !lastTools.includes('web_fetch'), JSON.stringify(lastTools))
+  check('p1-guard-status-trusted', guardResponses.some(entry => entry.body.includes('"state":"trusted"')), JSON.stringify(guardResponses.slice(-3)))
+  await page.screenshot({ path: join(EVIDENCE, 'ui.png'), fullPage: true })
+} catch (error) {
+  check('p1-fatal', false, error?.stack ?? String(error))
+} finally {
+  if (browser) await browser.close().catch(() => {})
+  if (web) {
+    const exit = await web.stop()
+    check('p1-web-exit-zero', exit?.code === 0, JSON.stringify(exit))
+  }
+  if (world) {
+    const removed = world.cleanup()
+    check('p1-cleanup', KEEP ? existsSync(world.root) : !existsSync(world.root), world.root)
+  }
+  const reportPath = join(EVIDENCE, 'report.json')
+  report.finishedAt = new Date().toISOString(); report.ok = !failed
+  const writeReport = () => {
+    let text = JSON.stringify(report, null, 2) + '\n'
+    if (launchToken !== '') text = text.split(launchToken).join('<redacted>')
+    writeFileSync(reportPath, text)
+  }
+  writeReport()
+  const textFiles = readdirSync(EVIDENCE).filter(name => /\.(log|json|txt|html|md|ya?ml)$/.test(name))
+  const leaked = launchToken !== '' && textFiles.some(name => { try { return readFileSync(join(EVIDENCE, name), 'utf8').includes(launchToken) } catch { return false } })
+  check('p1-token-not-persisted', leaked === false, 'launch token absent from evidence text files')
+  report.ok = !failed; writeReport()
+  console.log(`\n${failed ? 'FAILED' : 'PASSED'} ${CHECKS.length} checks. Evidence: ${EVIDENCE}/report.json`)
+  process.exit(failed ? 2 : 0)
+}

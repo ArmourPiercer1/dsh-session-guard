@@ -7,3 +7,9 @@
 ## 接手开发
 
 先读 [交接记录](HANDOFF.md) 和 [工程约束](AGENTS.md)。用 Node 24 执行 `npm ci --ignore-scripts` 和 `npm test`。当前 CI 的绿色结果只覆盖仓库结构、依赖边界和这些检查本身，不能据此发布插件。
+
+## 设计与验证
+
+- [用户体验与权限承诺](docs/product.md)
+- [服务边界、权限与 Officer 生命周期](docs/architecture.md)
+- [真实宿主实验、任务顺序与验收](docs/plan.md)

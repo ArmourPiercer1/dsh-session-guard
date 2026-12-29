@@ -24,4 +24,5 @@ jobs:
       - run: npm run build
       - run: npm run p1:unit
       - run: npm run p2:unit
+      - run: npm run p3:unit
       - run: npm run p3:officer

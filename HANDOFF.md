@@ -70,6 +70,6 @@
 
 - 分支 `p3/officer`，草稿 [PR #9](https://github.com/ArmourPiercer1/dsh-session-guard/pull/9)，从 P2 合并提交 `18852dc` 起。工作树 `.artifacts/worktrees/p3-officer`。尚未合入 main、未发布。
 - 已实现：`guardOfficer` 服务（`review`/`takeOver`/`cancel`/`pending`/`capabilities`）；独立 preset `dsh-guard-officer`；宿主 `subagents.startActivation` + `outputSchema`；首步固定 read/grep/glob/可配置 skill/structured_output；无 write/edit/bash/Web/MCP/递归；Guard 侧路径/符号链接/`.dsh-guard`/技能白名单/tool 面二次守卫；子会话首步前 read-only + approval never；受控技能与 compaction；超时/取消/接管/无结构化/失败统一清理并移除子 Agent。
-- 本地验证：`npm run p3:officer`（**46 项**）、`npm run p3:verify`（严格类型/构建/P1 单测/P2 单测/P1 普通回归/P2 gate/P2 service/P3 Officer）通过。P3 集成使用真实 Guard tarball、真实 Web 宿主、真实 subagents/preset、真实 read/grep/glob/skill/compaction/structured_output、真实父/子 Agent 与 Firefox；证据在 `tests/homes/p0/evidence/p3-officer-*`。CI `.github/workflows/p3-officer.yml` 已加入；P1/P2 工作流继续回归。
+- 本地验证：`npm run p3:officer`（**53 项**）、`npm run p3:verify`（严格类型/构建/P1 单测/P2 单测/P3 lifecycle 单测（5 项）/P1 普通回归/P2 gate/P2 service/P3 Officer）通过。P3 集成使用真实 Guard tarball、真实 Web 宿主、真实 subagents/preset、真实 read/grep/glob/skill/compaction/structured_output、真实父/子 Agent 与 Firefox；证据在 `tests/homes/p0/evidence/p3-officer-*`。CI `.github/workflows/p3-officer.yml` 已加入；P1/P2 工作流继续回归。
 - 边界：P3 引擎尚未接入 P2 ask/用户路由和普通会话面板（P4）；用户接管在 P3 通过服务 owner fetch 通道验证，真实交互 UI 留 P4；Officer 预设未绑定时会被 Guard 拒绝所有工具并追加只读，但是否在用户预设选择器隐藏留 P4；短 bash 默认禁用（只读 shell 的网络/凭据边界未证明）；同一父会话当前只允许一个 active Officer 请求；技能目录/压缩阈值来自 Guard 插件配置（profile patch），P4 做预期修订的持久化设置；同进程受信服务，不做远程认证。
 - 接手：先检查 PR #9 CI，并派发独立审查；按发现修复后标记 ready/merge，然后进入 P4。

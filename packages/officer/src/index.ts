@@ -3,7 +3,7 @@
 // surface, waits for a structured decision, and disposes the activation before
 // returning. This is an in-process trusted-plugin service, not a model tool.
 import { randomUUID } from 'node:crypto'
-import { realpathSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { Agent, Host, SubagentActivation } from '@dsh-session-guard/dsh-adapter'
 
@@ -67,7 +67,7 @@ type ReviewRecord = {
   settled: boolean; resolveWinner: (winner: Winner) => void
   abortController: AbortController; removeSignal?: () => void
   timer?: ReturnType<typeof setTimeout>; activation?: SubagentActivation
-  activationError?: unknown; childSessionId?: string
+  activationError?: unknown; childSessionId?: string; finalized: boolean
 }
 const fields = (value: unknown): Fields | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Fields : undefined
 
@@ -130,18 +130,35 @@ function pathInside(root: string, path: string): boolean {
   const rel = relative(root, path)
   return rel === '' || (!rel.startsWith('..' + sep) && rel !== '..' && !isAbsolute(rel))
 }
+function protectedRoots(workspace: string): readonly string[] {
+  const lexical = resolve(workspace, '.dsh-guard')
+  const roots = [lexical]
+  try { roots.push(realpathSync(lexical)) } catch {}
+  return [...new Set(roots)]
+}
+function discoverSkills(directories: readonly string[]): ReadonlySet<string> {
+  const names = new Set<string>()
+  for (const directory of directories) {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !existsSync(resolve(directory, entry.name, 'SKILL.md'))) continue
+      if (names.has(entry.name)) throw new Error(`invalid officer configuration: duplicate skill ${entry.name}`)
+      names.add(entry.name)
+    }
+  }
+  return names
+}
 function canonicalAllowed(workspace: string, entries: unknown): readonly Allowed[] {
   if (!Array.isArray(entries) || entries.length > 64) throw new Error('officer request allowedPaths must be an array of at most 64 paths')
   const seen = new Set<string>()
   const out: Allowed[] = []
-  const guardDir = resolve(workspace, '.dsh-guard')
+  const guards = protectedRoots(workspace)
   for (const entry of entries) {
     if (typeof entry !== 'string' || entry.length === 0 || entry.length > 4096 || /[\u0000-\u001f\u007f]/.test(entry)) throw new Error('officer allowed path must be bounded text')
     const lexical = resolve(workspace, entry)
     if (!pathInside(workspace, lexical)) throw new Error('officer allowed path leaves the parent workspace')
     const real = realpathSync(lexical)
     if (!pathInside(workspace, real)) throw new Error('officer allowed path leaves the parent workspace')
-    if (pathInside(guardDir, real)) throw new Error('officer allowed path targets the guard policy directory')
+    if (guards.some(root => pathInside(root, real))) throw new Error('officer allowed path targets the guard policy directory')
     const stat = statSync(real)
     if (!stat.isFile() && !stat.isDirectory()) throw new Error('officer allowed path must be a file or directory')
     if (seen.has(real)) throw new Error('officer allowed paths must be unique')
@@ -162,15 +179,15 @@ function evidenceReference(value: string, workspace: string, allowed: readonly A
   const withoutLines = value.replace(/:\d+(?:-\d+)?$/, '')
   let target: string
   try { target = realpathSync(isAbsolute(withoutLines) ? withoutLines : resolve(workspace, withoutLines)) } catch { return false }
-  return pathInside(workspace, target) && contained(allowed, target)
+  return pathInside(workspace, target) && contained(allowed, target) && !protectedRoots(workspace).some(root => pathInside(root, target))
 }
 function cleanDecision(value: unknown, workspace: string, allowed: readonly Allowed[], allowedSkills: ReadonlySet<string>): OfficerDecision | undefined {
   const raw = fields(value)
   if (raw === undefined) return undefined
   if (raw.decision !== 'approve' && raw.decision !== 'reject' && raw.decision !== 'escalate') return undefined
-  if (typeof raw.reason !== 'string') return undefined
-  const reason = raw.reason.replace(/[\u0000-\u001f\u007f]/g, ' ').trim()
-  if (reason.length === 0 || reason.length > 2000) return undefined
+  if (typeof raw.reason !== 'string' || raw.reason.length === 0 || raw.reason.length > 500 || /[\u0000-\u001f\u007f]/.test(raw.reason)) return undefined
+  const reason = raw.reason.trim()
+  if (reason.length === 0) return undefined
   if (!Array.isArray(raw.evidence) || raw.evidence.length > 64) return undefined
   const evidence: string[] = []
   for (const item of raw.evidence) {
@@ -178,10 +195,15 @@ function cleanDecision(value: unknown, workspace: string, allowed: readonly Allo
     evidence.push(item)
   }
   const rawUncertainties = raw.uncertainties === undefined ? [] : raw.uncertainties
-  if (!Array.isArray(rawUncertainties) || rawUncertainties.length > 32 || rawUncertainties.some(item => typeof item !== 'string' || item.length === 0 || item.length > 512 || /[\u0000-\u001f\u007f]/.test(item))) return undefined
+  if (!Array.isArray(rawUncertainties) || rawUncertainties.length > 16 || rawUncertainties.some(item => typeof item !== 'string' || item.length === 0 || item.length > 256 || /[\u0000-\u001f\u007f]/.test(item))) return undefined
   return Object.freeze({ decision: raw.decision, reason, evidence: Object.freeze(evidence), uncertainties: Object.freeze([...rawUncertainties] as string[]) })
 }
 function noControls(value: string): string { return value.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 4096) }
+function humanDecisionReason(value: unknown): string {
+  if (typeof value !== 'string') return 'human-takeover'
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim()
+  return cleaned.length === 0 || cleaned.length > 500 ? 'human-takeover' : cleaned
+}
 function settleNow(record: ReviewRecord, winner: Winner): void {
   if (record.settled) return
   record.settled = true
@@ -207,6 +229,7 @@ export async function createGuardOfficer(host: Host, rawConfig: unknown): Promis
   const subagents = host.subagents
   const registry = host.agentPresets
   const officerPreset = config.presetId
+  const configuredSkills = discoverSkills(config.skillsDirectories)
   const active = new Map<string, ReviewRecord>()
   const byParent = new Map<string, string>()
   const bySession = new Map<string, ReviewRecord>()
@@ -231,19 +254,29 @@ export async function createGuardOfficer(host: Host, rawConfig: unknown): Promis
   function isOfficer(agent: Agent): boolean {
     try { return registry.composedPreset(agent.ctx) === officerPreset } catch { return false }
   }
-  function appendReadOnly(agent: Agent): void { try { agent.session.append?.('sandbox/mode', { mode: 'read-only' }) } catch {} }
+  function appendReadOnly(agent: Agent): boolean {
+    if (typeof agent.session.append !== 'function') return false
+    try { agent.session.append('sandbox/mode', { mode: 'read-only' }); return true } catch { return false }
+  }
   function bindChild(agent: Agent): void {
     const header = agent.session.header
     const parentId = header.parentSession
     if (header.origin !== 'subagent' || parentId === undefined) { appendReadOnly(agent); return }
     const id = byParent.get(parentId)
     const record = id === undefined ? undefined : active.get(id)
-    if (record === undefined || record.childSessionId !== undefined) {
+    if (record === undefined || record.settled || record.childSessionId !== undefined) {
       appendReadOnly(agent); return
+    }
+    if (record.activation?.childId !== undefined && record.activation.childId !== agent.session.id) {
+      appendReadOnly(agent); return
+    }
+    if (!appendReadOnly(agent)) {
+      record.activationError = new Error('officer read-only sandbox unavailable')
+      settleNow(record, { kind: 'error', error: record.activationError })
+      return
     }
     record.childSessionId = agent.session.id
     bySession.set(agent.session.id, record)
-    appendReadOnly(agent)
   }
 
   const stopGuard = host.tools.guard((exec): string | undefined => {
@@ -264,7 +297,7 @@ export async function createGuardOfficer(host: Host, rawConfig: unknown): Promis
       let target: string
       try { target = realpathSync(resolve(cwd, raw)) } catch { return 'guard officer path is not readable' }
       if (!pathInside(record.workspace, target)) return 'guard officer path leaves the parent workspace'
-      if (pathInside(resolve(record.workspace, '.dsh-guard'), target)) return 'guard officer cannot read Guard policy'
+      if (protectedRoots(record.workspace).some(root => pathInside(root, target))) return 'guard officer cannot read Guard policy'
       if (!contained(record.allowed, target)) return 'guard officer path is outside the approved scope'
       return undefined
     }
@@ -320,6 +353,7 @@ export async function createGuardOfficer(host: Host, rawConfig: unknown): Promis
       try { allowed = canonicalAllowed(workspace, req.allowedPaths) } catch (error) { throw new Error(error instanceof Error ? error.message : 'officer allowed paths are invalid') }
       const skillsRaw = req.skills === undefined ? [] : req.skills
       if (!Array.isArray(skillsRaw) || skillsRaw.length > 64 || skillsRaw.some(skill => typeof skill !== 'string' || skill.length === 0 || skill.length > 128 || /[\u0000-\u001f\u007f]/.test(skill))) throw new Error('officer skills must be bounded names')
+      for (const skill of skillsRaw as string[]) if (!configuredSkills.has(skill)) throw new Error('officer skill is not registered in officer.skillsDirectories')
       const allowedSkills = new Set(skillsRaw as string[])
       const timeout = options.timeoutMs === undefined ? config.defaultTimeoutMs : (typeof options.timeoutMs === 'number' && Number.isSafeInteger(options.timeoutMs) && options.timeoutMs > 0 && options.timeoutMs <= 1_800_000 ? options.timeoutMs : (() => { throw new Error('officer timeoutMs is invalid') })())
       let resolveWinner!: (winner: Winner) => void
@@ -327,7 +361,7 @@ export async function createGuardOfficer(host: Host, rawConfig: unknown): Promis
       const abortController = new AbortController()
       const record: ReviewRecord = {
         id, parentSessionId: parent.session.id, parent, workspace, allowed, allowedSkills, startedAt: Date.now(),
-        settled: false, resolveWinner, abortController,
+        settled: false, finalized: false, resolveWinner, abortController,
       }
       active.set(id, record); byParent.set(parent.session.id, id)
       if (options.signal !== undefined) {
@@ -356,26 +390,45 @@ export async function createGuardOfficer(host: Host, rawConfig: unknown): Promis
         starting = subagents.startActivation({
           provider: 'spawn', label: 'officer', name: `officer-${randomUUID().slice(0, 8)}`, parent, prompt: [{ type: 'text', text: prompt }],
           signal: combined, delivery: 'caller', agentPreset: officerPreset, outputSchema: OUTPUT_SCHEMA,
-        }).then(activation => {
+        }).then(async activation => {
           record.activation = activation
+          if (record.finalized) {
+            void activation.result.catch(() => undefined)
+            try { await disposeActivation(activation) } catch {}
+            return
+          }
+          if (record.childSessionId !== undefined && record.childSessionId !== activation.childId) {
+            bySession.delete(record.childSessionId)
+            record.childSessionId = undefined
+            record.activationError = new Error('officer activation was not bound to the expected child session')
+            settleNow(record, { kind: 'error', error: record.activationError })
+            return
+          }
           activation.result.then(
             result => settleNow(record, { kind: 'result', result }),
             error => settleNow(record, { kind: 'error', error }),
           )
-        }).catch(error => { record.activationError = error; settleNow(record, { kind: 'error', error }) })
+        }).catch(error => {
+          if (record.finalized || record.settled) return
+          record.activationError = error
+          settleNow(record, { kind: 'error', error })
+        })
       }
       const winner = await winnerPromise
       // A timeout/cancel/takeover can win before activation creation returns.
       // Wait a bounded time for the handle so its dispose can be awaited.
       if (starting !== undefined && record.activation === undefined) {
-        await Promise.race([starting, new Promise<void>(resolve => setTimeout(resolve, 5_000))])
+        let waitTimer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([starting, new Promise<void>(resolve => { waitTimer = setTimeout(resolve, 5_000) })])
+        } finally { if (waitTimer !== undefined) clearTimeout(waitTimer) }
       }
       let cleanupFailed: unknown
       if (record.activation !== undefined) {
         try { await disposeActivation(record.activation) } catch (error) { cleanupFailed = error }
       }
       removeRecord(record)
-      if (record.activationError !== undefined) return { decision: 'escalate', reason: 'officer-unavailable', evidence: [], uncertainties: [] }
+      record.finalized = true
       if (cleanupFailed !== undefined) {
         if (winner.kind === 'cancel') throw new Error('officer review cleanup failed after cancellation')
         return { decision: 'escalate', reason: 'officer-cleanup-failed', evidence: [], uncertainties: [] }
@@ -383,6 +436,7 @@ export async function createGuardOfficer(host: Host, rawConfig: unknown): Promis
       if (winner.kind === 'cancel') throw new Error('officer review cancelled')
       if (winner.kind === 'timeout') return { decision: 'escalate', reason: 'timeout', evidence: [], uncertainties: [] }
       if (winner.kind === 'human') return winner.decision
+      if (record.activationError !== undefined) return { decision: 'escalate', reason: 'officer-unavailable', evidence: [], uncertainties: [] }
       if (winner.kind === 'error') return { decision: 'escalate', reason: 'officer-error', evidence: [], uncertainties: [] }
       if (winner.result.stopReason !== 'completed') return { decision: 'escalate', reason: `officer-${winner.result.stopReason ?? 'incomplete'}`, evidence: [], uncertainties: [] }
       return cleanDecision(winner.result.structured, workspace, allowed, allowedSkills) ?? { decision: 'escalate', reason: 'officer-invalid-decision', evidence: [], uncertainties: [] }
@@ -391,7 +445,7 @@ export async function createGuardOfficer(host: Host, rawConfig: unknown): Promis
       if (decision !== 'approve' && decision !== 'reject' && decision !== 'escalate') return false
       const record = active.get(id)
       if (record === undefined || record.settled) return false
-      settleNow(record, { kind: 'human', decision: Object.freeze({ decision, reason: typeof reason === 'string' ? reason.slice(0, 8000) : 'human-takeover', evidence: [], uncertainties: [] }) })
+      settleNow(record, { kind: 'human', decision: Object.freeze({ decision, reason: humanDecisionReason(reason), evidence: [], uncertainties: [] }) })
       return true
     },
     cancel(id) {

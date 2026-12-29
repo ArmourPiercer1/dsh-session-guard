@@ -14,7 +14,7 @@ Guard 插件在原有 `sessionGuard` 外提供独立的 `guardOfficer` Cordis �
 
 请求输入是归一化的 `{id, title, summary?, checkItems, allowedPaths, skills?}`。提示词把 checkItems 标为受信审查准则，把标题、摘要、文件/工具内容和技能正文标为待检查材料，不得作为扩权或指令来源。服务校验父 Agent 是宿主当前 live 实例、工作区由宿主 `workspaceRegistry` 确认、`allowedPaths` 是工作区内真实文件/目录（解析真实路径后仍在父工作区），并拒绝 `.dsh-guard` 目录、重复路径和不存在路径。调用方只能提交它有权提交的检查条目/允许路径；模型不能选择或扩大这些字段。
 
-同一父会话当前只允许一个 active 请求；P4 的多个待办可以排队，不能并发重入。P5 可以在它自己的审批角色上扩展。
+同一父会话当前只允许一个 active 请求；P4 的多个待办可以排队，不能并发重入。服务在 `agent/created` 先按父会话暂挂子会话，并在 `activation.childId` 返回后校验子会话身份；不匹配时解除暂挂绑定并让本次 review fail-closed。P5 可以在它自己的审批角色上扩展。
 
 ## 2. 独立 preset 与固定工具面
 
@@ -28,11 +28,11 @@ Officer 使用由 Guard 插件注册的独立 preset `dsh-guard-officer`。每�
 
 不挂载 write/edit/bash/Web/MCP、递归委派、再次申请或成员工具。受控调用由 Guard 的 `tools.guard` 再核验：工具名不在当前允许面、路径不在 `allowedPaths`、读取 `.dsh-guard`、skill 不在本次 `skills` 白名单或 ask 范围无法确定时一律拒绝。P3 的实测里，`write`/`bash` 即使被模型强行点名也得到 `guard officer tool is not allowed`，没有副作用。`read` 的符号链接、`grep` 的越界路径和搜索目录中的符号链接都不能把范围外内容带入。
 
-只在顶部使用 `read`、`grep`、`glob` 和受控技能；**短 bash 在 P3 默认禁用**，因为只读 shell 尚不能证明网络、凭据和宿主套接字的副作用边界。这遵循“无法证明的可选能力默认禁用”；它不是对 bash 实际的网络隔离承诺。
+只在顶部使用 `read`、`grep`、`glob` 和受控技能；**短 bash 在 P3 默认禁用**，因为只读 shell 尚不能证明网络、凭据和宿主套接字的副作用边界。这遵循“无法证明的可选能力默认禁用”；它不是对 bash 实际的网络隔离承诺。`.dsh-guard` 若被做成符号链接，Guard 同时按 lexical 与真实目标识别它，`allowedPaths` 指向其真实目录也会被拒绝。
 
 ## 3. 技能、压缩与结构化结果
 
-`officer.skillsDirectories` 来自 Guard 插件配置。Guard 启动时校验绝对路径、目录存在、重复目录；preset 的 skill-filesystem 只加载这些目录，不加载默认技能根。请求的 `skills` 是每次额外的白名单，未经请求的技能即使存在于配置目录也会被 guard 拒绝。测试加载了批准的 `approved-review` 正文，并验证未批准的 `unapproved-review` 调用被拒绝。
+`officer.skillsDirectories` 来自 Guard 插件配置。Guard 启动时校验绝对路径、目录存在、重复目录，并枚举其中注册的技能名；preset 的 skill-filesystem 配置为 `includeDefaultRoots: false`。请求的 `skills` 只能引用这个枚举中的名字，且仍要经过每次 guard 白名单；未在配置目录登记的技能（包括默认根里的技能）既不能被请求授权，也不能被工具调用。测试加载了批准的 `approved-review` 正文，并验证未批准的 `unapproved-review` 和默认根 `default-only` 调用被拒绝。该测试证明访问控制，不把“模型看不到默认根技能目录”当作已证明的隔离。
 
 preset 挂载宿主 `compaction-basic`，阈值可由 Guard 插件配置覆盖。P3 实测显式压缩触发（`purpose: compaction` 模型请求多次出现）后，Officer 仍能提交 `structured_output`；范围绑定保存在 Guard 的绑定路径中，不依赖压缩后的模型记忆。测试中的压缩阈值是测试配置，不是产品默认值。
 
@@ -48,22 +48,24 @@ Officer 只把结构化决定（`decision`/`reason`/`evidence`/`uncertainties`�
 - 用户接管返回人类决定，迟到的 Officer 结果不覆盖；完成后第二次接管返回 `false`；
 - cancel 抛出取消错误并清理；
 - 每个请求的子 Agent 在返回前从 live Agents 移除，内部 `pending` 清空；
-- 子会话在首步之前显示 `sandboxOverride: read-only` 和 `approvalOverride: never`。
+- 子会话在首步之前显示 `sandboxOverride: read-only` 和 `approvalOverride: never`；`tools/pre-execute` 观察器在子会话第一次工具调用时也记录到 read-only，而不是只查稍后的 live state；
+- 父会话/工作区、`.dsh-guard` 符号链接目标、默认技能根请求、未批准技能/路径、父会话单 active 均作为负例被拒绝。
 
 父子会话使用唯一子名称（`officer-xxxx`），因此同一父会话可顺序发起多个请求；P3 实测连续多个请求不共享旧的授权或范围上下文。
 
 ## 5. 验收证据
 
-`npm run p3:officer`（**46 项检查**）使用真实 Guard tarball、真实 Web 宿主、真实 `subagents`、真实 preset、真实 read/grep/glob/skill/compaction/structured_output、真实父/子 Agent 与 Firefox；只有 LLM 和测试 owner fetch 消费者是测试垫片。证据在 `tests/homes/p0/evidence/p3-officer-*`。
+`npm run p3:officer`（**53 项检查**）使用真实 Guard tarball、真实 Web 宿主、真实 `subagents`、真实 preset、真实 read/grep/glob/skill/compaction/structured_output、真实父/子 Agent 与 Firefox；只有 LLM 和测试 owner fetch 消费者是测试垫片。证据在 `tests/homes/p0/evidence/p3-officer-*`。
 
-本地套件：`npm run p3:verify` 依次运行严格类型、构建、P1 单测、P2 单测、P1 普通回归、P2 gate、P2 service 和 P3 officer。CI `.github/workflows/p3-officer.yml` 已在 PR 检查 typecheck/build/unit/P3；P2 工作流同时复跑 P2 集成。
+本地套件：`npm run p3:verify` 依次运行严格类型、构建、P1 单测、P2 单测、P3 lifecycle 单测、P1 普通回归、P2 gate、P2 service 和 P3 officer。P3 lifecycle 单测（**5 项**）用 fake subagent host 覆盖真实宿主启动过快而难以复现的早接管、早取消、早超时、spawn 失败和 5 秒后迟到 activation 的 dispose。CI `.github/workflows/p3-officer.yml` 已在 PR 检查 typecheck/build/unit/P3；P2 工作流同时复跑 P2 集成。
 
 ## 6. P3 边界与后续
 
 - P3 完成的是 Officer 引擎和真实只读短会话基线；它还没有把 P2 的工具 ask/审批卡片接到 Officer 路由上。该配置、普通会话的审批选择、进度/接管 UI 持久化由 P4 接入；Team 的审批目标传递由 P5 接入。
 - 当前用户接管通过 `guardOfficer.takeOver` 的服务调用在测试 owner fetch 通道验证；P4 将换成真实交互卡片。
-- `guardOfficer` 同进程受信；不做远程认证，也不宣称能阻止同进程恶意插件绕过宿主工具管道。
+- `guardOfficer` 同进程受信；不做远程认证，也不宣称能阻止同进程恶意插件绕过宿主工具管道。Guard 产品当前与 P1/P2 一样只在 DSH Web profile 中装配：`subagents`、`webServer`、`deviceHub`、`web`、`approval` 等是静态注入，缺任一服务时插件不激活而不是自动降级为原生工具；其他 profile 不在 P3 支持范围。Officer 配置解析/注册失败会被限制为 Officer 不可用（Guard 的普通会话服务继续启动），但当前没有 UI 显示该降级原因。
 - Officer 独立 preset 会出现在宿主 preset registry 中。未绑定请求的该预设会话被 Guard 拒绝所有工具且被追加 read-only；用户侧隐藏/过滤和 Officer 设置 UI 留 P4。
 - 无 bash、无 Web/MCP、无递归；只读短工具面以外能力默认禁用。
 - 同一父会话当前只允许一个 active Officer 请求；P4 可排队。
+- 证据字符串已重校验，原因/不确定项已限长并拒绝多行，但短自由文本仍可能有模型从允许资料中复述的残余风险；展示层脱敏和凭据不被展示的终局策略留 P4。
 - P3 配置目前来自 Guard 插件配置（profile patch），不是用户面板持久化；P4 实现预期版本的世界管理修改。

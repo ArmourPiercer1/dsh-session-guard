@@ -472,7 +472,8 @@ export function apply(ctx: Lifecycle, pluginConfig?: unknown) {
     activation = await activateGuard(host, { ...(programs ? { programs } : {}), home, user: String(uid), hostId: randomUUID(), workspaces: () => registry.list() })
     if (active.get(ctx) !== incarnation) { await activation.close(); return }
     const configured = pluginConfig === undefined ? undefined : (typeof pluginConfig === 'object' && pluginConfig !== null ? (pluginConfig as { officer?: unknown }).officer : undefined)
-    const createdOfficer = await createGuardOfficer(host, configured)
+    let createdOfficer
+    try { createdOfficer = await createGuardOfficer(host, configured) } catch { createdOfficer = undefined }
     if (active.get(ctx) !== incarnation) { if (createdOfficer) await createdOfficer.dispose(); await activation.close(); return }
     officer = createdOfficer
     const created = createGuardSessionService(host, activation)

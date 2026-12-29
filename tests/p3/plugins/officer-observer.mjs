@@ -27,6 +27,15 @@ export function apply(ctx, config) {
       log({ event: 'agent-disposed', sessionId: agent.session.id })
     }
   })
+  ctx.on('tools/pre-execute', (exec, next) => {
+    if (exec?.agent?.session?.header?.origin === 'subagent') {
+      log({
+        event: 'pre-execute', sessionId: exec.agent.session.id, tool: exec.name, callId: exec.callId ?? null,
+        sandboxOverride: override(ctx.sandboxPolicy, exec.agent.session),
+      })
+    }
+    return next()
+  })
   ctx.on('tools/result', (exec, result) => {
     const text = (result.content ?? []).filter(block => block?.type === 'text').map(block => block.text).join('\n')
     log({

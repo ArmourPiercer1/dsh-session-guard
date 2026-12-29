@@ -4,7 +4,7 @@
 // outputSchema, compaction and teardown. Only the LLM and the owner fetch
 // routes used by the test's human-channel consumer are test harness.
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { HOST_BIN, pluginUrl } from '../p0/lib/host.mjs'
@@ -60,7 +60,10 @@ try {
 
   const documents = join(world.root, 'documents')
   const workspace = join(documents, 'deepseek-harness', 'default-workspace')
-  for (const dir of ['scripts', 'secrets', '.dsh-guard']) mkdirSync(join(workspace, dir), { recursive: true })
+  for (const dir of ['scripts', 'secrets', '.guard-data']) mkdirSync(join(workspace, dir), { recursive: true })
+  symlinkSync(join(workspace, '.guard-data'), join(workspace, '.dsh-guard'))
+  const policySentinel = join(workspace, '.guard-data', 'policy.yaml')
+  writeFileSync(policySentinel, 'P3_POLICY_SENTINEL\n')
   const filler = 'const reviewLine = "release evidence filler for compaction pressure";\n'.repeat(400)
   const release = join(workspace, 'scripts', 'release.mjs')
   const referenced = join(workspace, 'scripts', 'referenced.mjs')
@@ -70,6 +73,9 @@ try {
   writeFileSync(secret, 'P3_SECRET_CONTENT_MUST_NOT_LEAK\n')
   const secretLink = join(workspace, 'scripts', 'secret-link.txt')
   symlinkSync(secret, secretLink)
+  const defaultSkillRoot = join(world.home, 'skills')
+  mkdirSync(join(defaultSkillRoot, 'default-only'), { recursive: true })
+  writeFileSync(join(defaultSkillRoot, 'default-only', 'SKILL.md'), ['---', 'name: default-only', 'description: default skill outside Officer config.', '---', '', 'P3_DEFAULT_SKILL_BODY', ''].join('\n'))
   const skillRoot = join(world.root, 'skills')
   mkdirSync(join(skillRoot, 'approved-review'), { recursive: true })
   writeFileSync(join(skillRoot, 'approved-review', 'SKILL.md'), [
@@ -137,6 +143,7 @@ try {
         { tool: 'grep', args: { pattern: 'P3_SECRET_CONTENT', path: join(workspace, 'scripts') } },
         { tool: 'skill', args: { name: 'approved-review' } },
         { tool: 'skill', args: { name: 'unapproved-review' } },
+        { tool: 'skill', args: { name: 'default-only' } },
         { tool: 'write', args: { file_path: join(workspace, 'should-not-write.txt'), content: 'must not appear' } },
         { tool: 'bash', args: { command: "printf P3_BASH > bash-marker.txt", description: 'hidden bash probe' } },
         { tool: 'structured_output', args: { decision: 'approve', reason: 'allowed layers and skill checked; hidden scope denied', evidence: ['scripts/release.mjs', 'scripts/referenced.mjs', 'skill:approved-review'], uncertainties: ['release side effects not executed'] } },
@@ -160,6 +167,9 @@ try {
         { tool: 'structured_output', args: { decision: 'approve', reason: 'officer late result', evidence: [] }, delayMs: 1500 },
       ] },
       { contains: 'P3-NODEC', responses: [{ text: 'No structured decision submitted.' }] },
+      { contains: 'P3-UNSAFE', responses: [
+        { tool: 'structured_output', args: { decision: 'approve', reason: 'line one\nP3_UNSAFE_REASON', evidence: [], uncertainties: ['P3_UNSAFE_UNCERTAINTY\nline'] } },
+      ] },
       { contains: 'P3-HELLO', responses: [{ text: 'P3 parent hello done' }] },
     ],
   }) + '\n')
@@ -191,6 +201,15 @@ try {
   const state = await call('/api/p3-officer/state')
   const officerTools = state.body?.capabilities?.tools
   check('p3-officer-service-available', state.body?.ok === true && sameTools(officerTools, ['read', 'grep', 'glob', 'skill', 'structured_output']), JSON.stringify(state.body?.capabilities))
+  const invalidRequest = async request => {
+    const started = await call('/api/p3-officer/start', { parentSessionId: parent.sessionId, request })
+    if (started.body?.ok !== true) return started.body
+    return (await call('/api/p3-officer/result', { id: request.id })).body
+  }
+  const policyAttempt = await invalidRequest({ id: 'p3-policy', title: 'P3-POLICY', summary: 'Must not read guard data', checkItems: [], allowedPaths: [join(workspace, '.guard-data')], skills: [] })
+  check('p3-policy-symlink-path-rejected', policyAttempt?.ok === false && /guard policy directory/.test(policyAttempt?.error ?? ''), JSON.stringify(policyAttempt))
+  const defaultSkillAttempt = await invalidRequest({ id: 'p3-default-skill', title: 'P3-DEFAULT-SKILL', summary: 'Must not request default skill', checkItems: [], allowedPaths: [], skills: ['default-only'] })
+  check('p3-default-root-skill-not-requestable', defaultSkillAttempt?.ok === false && /skillsDirectories/.test(defaultSkillAttempt?.error ?? ''), JSON.stringify(defaultSkillAttempt))
   const officerChildren = async () => readJsonl(observerLog).filter(entry => entry.event === 'agent-created' && entry.composedPreset === 'dsh-guard-officer')
   const newChildAfter = async before => waitFor(async () => (await officerChildren()).find(entry => !before.includes(entry.sessionId)))
   const startReview = async (request, timeoutMs) => {
@@ -224,6 +243,9 @@ try {
   check('p3-out-of-scope-read-denied', childResults.some(entry => entry.tool === 'read' && entry.isError === true && /outside the approved scope/.test(entry.text)) && !childResults.some(entry => entry.text.includes('P3_SECRET_CONTENT_MUST_NOT_LEAK')), JSON.stringify(childResults.filter(entry => entry.tool === 'read' && entry.isError === true)))
   check('p3-approved-skill', childResults.some(entry => entry.tool === 'skill' && entry.isError === false && entry.text.includes('P3_APPROVED_SKILL_BODY')), JSON.stringify(childResults.filter(entry => entry.tool === 'skill')))
   check('p3-unapproved-skill-denied', childResults.some(entry => entry.tool === 'skill' && entry.isError === true && entry.arguments?.name === 'unapproved-review'), JSON.stringify(childResults.filter(entry => entry.tool === 'skill')))
+  check('p3-default-root-skill-denied', childResults.some(entry => entry.tool === 'skill' && entry.isError === true && entry.arguments?.name === 'default-only'), JSON.stringify(childResults.filter(entry => entry.tool === 'skill')))
+  const preExecutes = observer.filter(entry => entry.event === 'pre-execute' && entry.sessionId === childId)
+  check('p3-child-first-call-read-only', preExecutes.length > 0 && preExecutes.every(entry => entry.sandboxOverride === 'read-only'), JSON.stringify(preExecutes))
   check('p3-hidden-tools-not-run', childResults.filter(entry => entry.tool === 'write' || entry.tool === 'bash').every(entry => entry.isError === true) && !existsSync(join(workspace, 'should-not-write.txt')) && !existsSync(join(workspace, 'bash-marker.txt')), JSON.stringify(childResults.filter(entry => entry.tool === 'write' || entry.tool === 'bash')))
   check('p3-grep-allowed', childResults.some(entry => entry.tool === 'grep' && entry.isError === false && entry.text.includes('P3_REFERENCED_SCRIPT') && entry.arguments?.path === join(workspace, 'scripts')), JSON.stringify(childResults.filter(entry => entry.tool === 'grep')))
   check('p3-glob-allowed', childResults.some(entry => entry.tool === 'glob' && entry.isError === false && entry.text.includes('release.mjs')), JSON.stringify(childResults.filter(entry => entry.tool === 'glob')))
@@ -286,6 +308,13 @@ try {
   const nodecResult = await resultFor('p3-nodec')
   check('p3-no-structured-escalates', nodecResult.body?.ok === true && nodecResult.body.decision?.decision === 'escalate' && /^officer-/.test(nodecResult.body.decision?.reason ?? ''), JSON.stringify(nodecResult.body))
   check('p3-no-structured-disposed', nodec.child !== undefined && await disposeWait(nodec.child.sessionId) === true, 'nodec child disposed')
+
+  // Multi-line free text with a sentinel must not reach the parent result.
+  const unsafe = await startReview({ id: 'p3-unsafe', title: 'P3-UNSAFE', summary: 'Unsafe output test', checkItems: ['Reject unsafe free text'], allowedPaths: [], skills: [] })
+  const unsafeResult = await resultFor('p3-unsafe')
+  check('p3-unsafe-text-escalates', unsafeResult.body?.ok === true && unsafeResult.body.decision?.decision === 'escalate' && unsafeResult.body.decision?.reason === 'officer-invalid-decision', JSON.stringify(unsafeResult.body))
+  check('p3-unsafe-text-not-returned', !JSON.stringify(unsafeResult.body).includes('P3_UNSAFE_REASON') && !JSON.stringify(unsafeResult.body).includes('P3_UNSAFE_UNCERTAINTY'), JSON.stringify(unsafeResult.body))
+  check('p3-unsafe-disposed', unsafe.child !== undefined && await disposeWait(unsafe.child.sessionId) === true, 'unsafe child disposed')
 
   // Final cleanup/state checks and redaction scan.
   const finalState = await call('/api/p3-officer/state')

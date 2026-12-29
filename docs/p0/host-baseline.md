@@ -11,8 +11,9 @@
 | 安装包 | `@deepseek-ai/dsh@0.3.0-rc.1`，安装到忽略目录 `tests/homes/p0/install` |
 | 源码锁定提交 | [`bb6cdc38265d7e445b9ae6e18ff025cc918a9b87`](https://github.com/deepseek-ai/deepseek-harness/tree/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87)（0.3.0-rc.1 发行合并） |
 | 环境 | Node v24.21.0、npm 11.19.0、Linux x64；宿主声明 `engines.node: ^24.22.3 \|\| >=26.13.1` |
-| 安装树 | 390 个 `@deepseek-ai/*` 包；各包版本与公开导出子路径写入指纹 JSON |
-| 安装摘要 | `package-lock.json` SHA-256 `e290539aed8e5ffb702e5401bc75044ff42c2c8bb46dd9856d9d91b6bbe8f592` |
+| 传递依赖锁 | `tests/p0/host-lock.json` 固定完整 npm 树；安装脚本以它执行 `npm ci`，不在每次安装时重新解析传递版本 |
+| 安装树 | 389 个 `@deepseek-ai/*` 包（由固定锁实际安装；npm 跳过了一个 optional LibreOffice 平台包）；各包版本与公开导出子路径写入指纹 JSON |
+| 安装摘要 | `package-lock.json` SHA-256 `e290539aed8e5ffb702e5401bc75044ff42c2c8bb46dd9856d9d91b6bbe8f592`（与固定锁一致） |
 | `lib/bin.js` | SHA-256 `d35e3bd512c438ff509e4b0d0a39fc63d07076d340ea9d6a2a848c3a7c7e74ce` |
 | 包完整性 | `sha512-phmaf91dmom0fQ7aHhLz37fV8jl6NAbpZYCUd3/g8AJ6ifwRvly5bWRr9nzgoAFPJ/n0SGiGgJG9ksaSLmWPKA==`（来自 package-lock） |
 
@@ -30,10 +31,11 @@ Node v24.21.0 低于该包的 engines 声明；本次全部实验仍正常完成
 - 模型只替换最外层 LLM 适配器（`ctx.llm.registerAdapter` 的公开接口，零依赖插件），会话、
   工具、preset、持久化和审批仍是真实宿主。关闭 session-title-llm、DeepSeek 适配器与 HMR，
   避免额外模型调用与网络访问。A 实验在本机 `unshare -rn` 无网络命名空间中通过 102 项检查。
-- 重放命令：`npm run p0:install && npm run p0:fingerprint && npm run p0:a`。可加 `-- --keep`
-  保留场景目录排查；否则脚本验证清理完成。
+- Web 实验使用同一个隔离世界与 3181–3199 端口，真实 Firefox headless 只通过允许列表环境启动；
+  启动 token 仅在内存中使用，日志、报告与 stdout/stderr 都先脱敏再写入；场景结束删除 world。
+- 重放命令：`npm run p0:install && npm run p0:fingerprint && npm run p0:a && npm run p0:b && npm run p0:browser && npm run p0:c`。可加 `-- --keep` 保留场景目录排查；否则脚本验证清理完成。
 
-## 已确认的公开接口事实（A 及配套调研）
+## 已确认的公开接口事实（A–C 实测与调研）
 
 1. **agent preset 是公开的 Cordis 插件行**：`@deepseek-ai/dsh-agent-preset` 的 `config.id/plugins`
    经 `ctx.agentPresets.register` 生效；重复 ID 被宿主拒绝（实测消息 `Duplicate agent preset: p0-guard`）。
@@ -48,20 +50,28 @@ Node v24.21.0 低于该包的 engines 声明；本次全部实验仍正常完成
 4. **唯一执行接入与失联封闭**：受管 preset 的工具插件 `inject` Guard 服务。Guard 服务卸载时依赖
    插件自动卸载，受控工具消失；在途调用因关闭标志失败，后续步骤没有原生工具可退回。Guard 缺席时
    会话创建直接失败（`waiting for p0Guard`），而不是降级到原生工具。
-5. **审批与子会话（接口调研，尚未跑通 B 验收）**：`ctx.approval` 的 `ask` 在无 answerer 时返回
-   `unavailable` 并拒绝；没有内置超时，只有 `signal` 取消。子会话的审批被宿主固定为 `never`，sandbox
-   只继承父级显式 override，父级 `danger-full-access` 会扩子会话写范围；子会话可用 in-process `spawn`
-   申请独立 preset，`fork`/外部后端拒绝。
+5. **审批与子会话（B 已实测）**：`ctx.approval` 的 `ask` 在无 answerer 时返回 `unavailable` 并拒绝；
+   没有内置超时，只有 `signal` 取消。子会话的审批被宿主固定为 `never`，sandbox 只继承父级显式 override，
+   父级 `danger-full-access` 会复制到子会话；Guard 必须在子会话首步前写入 `read-only` 才能关闭继承。
+   子会话可用 in-process `spawn` 申请独立 preset 和 `outputSchema`，`fork`/外部后端拒绝；结构化结果
+   由宿主校验。见[实验 B](experiment-b.md)。
 6. **原生 sandbox 只约束写入**：0.3.0-rc.1 不承诺读取、网络、凭据或宿主 socket 隔离。因此 A 的
    “grep 读某目录、bash 不能读同目录”不能靠修改宿主原生配置实现；Guard 必须自己持有受控执行工具，
    用公开的 preset/工具注册服务替换受控工具。A 已用真实文件读取和真实子进程验证这条接入路径；
    真正的 FS/PTY/Web 执行后端仍属 P1/P2。
+7. **普通会话的人类入口（C 已实测）**：`ctx.connection.fetch` 的管理路由只有 owner Peer 可达；
+   页面 nonce 由 `webserver/index-inject` 的 answer Peer 注入，模型工具和裸 HTTP 无法取得。侧栏用
+   `ctx.sidebarRightTabs` + `sidebar.right.pane.tab`，审批摘要用独立的 `conversation.view`，会话切换
+   由严格 session 作用域组件自动重挂。过期卡片按 session/revision 拒绝，重复决定返回冲突，面板
+   不抢焦点。见[实验 C](experiment-c.md)。
 
 ## 尚未证明（不在本轮 PR 声明范围）
 
-- 面向普通会话的 Web 面板、审批卡片与人类管理通道（C）尚未完成真实浏览器验收。
-- Officer 的独立只读子会话、压缩、结构化结果和销毁（B）尚未完成验收；网络/凭据隔离需要 Guard 不挂
-  危险能力或替换执行器，公开宿主 sandbox 不提供。
+- Officer 的独立只读子会话、压缩、结构化结果和销毁在 B 已通过接口验收（见[实验 B](experiment-b.md)）；
+  但受约束短进程、OS 级网络/凭据隔离和真实人类接管通道仍待 P1/P2/C。公开宿主 sandbox 只约束写入，
+  不能提供这些边界。
 - 不装 Guard 的原生 Team 行为（D）待下一次实验；本仓未导入 Team 源码、构建产物或数据库。
-- P0 的 Guard 是测试垫片，只证明公开接口和生命周期；产品策略、Approval 状态机与执行后端没有在此
-  实现。阶段 PR 不发布插件，不修改 Team。
+- 内建 Trajectory 视图没有加入 Guard 审批记录；C 使用新增的 Guard Audit 会话视图。真实 Web
+  user-approval 卡片与多用户 nonce 隔离未在 C 覆盖（B 覆盖审批接口，P2/P4 覆盖产品通道）。
+- P0 的 Guard、Officer、审批代理和 Web 面板是测试垫片，只证明公开接口和生命周期；产品策略、
+  Approval 状态机与执行后端没有在此实现。阶段 PR 不发布插件，不修改 Team。

@@ -16,7 +16,22 @@ const HOST_SOURCE_COMMIT = 'bb6cdc38265d7e445b9ae6e18ff025cc918a9b87'
 const HOMES = join(ROOT, 'tests', 'homes', 'p0')
 const INSTALL = join(HOMES, 'install')
 const PACKAGE = '@deepseek-ai/dsh'
+const HOST_LOCK = join(ROOT, 'tests', 'p0', 'host-lock.json')
 const BIN = join(INSTALL, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
+
+function toolingEnv() {
+  const home = join(HOMES, 'tool-home')
+  mkdirSync(home, { recursive: true })
+  writeFileSync(join(home, '.npmrc'), '')
+  return {
+    PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+    HOME: home,
+    npm_config_cache: join(HOMES, 'npm-cache'),
+    npm_config_registry: 'https://registry.npmjs.org/',
+    npm_config_userconfig: join(home, '.npmrc'),
+    LANG: 'C.UTF-8',
+  }
+}
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { encoding: 'utf8', timeout: 600_000, ...options })
@@ -33,22 +48,31 @@ function install() {
     private: true,
     dependencies: { [PACKAGE]: HOST_VERSION },
   }, null, 2) + '\n')
+  if (!existsSync(HOST_LOCK)) throw new Error(`missing pinned host lock ${HOST_LOCK}`)
+  const lockDigest = sha256(HOST_LOCK)
+  const stampPath = join(INSTALL, '.p0-host-lock.json')
   const installed = version()
-  if (installed === HOST_VERSION) {
-    console.log(`P0 host already installed: ${PACKAGE}@${installed}`)
+  let stamp
+  try { stamp = JSON.parse(readFileSync(stampPath, 'utf8')) } catch {}
+  if (installed === HOST_VERSION && stamp?.lockSha256 === lockDigest) {
+    console.log(`P0 host already installed from pinned lock: ${PACKAGE}@${installed}`)
     return
   }
-  console.log(`Installing ${PACKAGE}@${HOST_VERSION} into ${INSTALL}`)
+  console.log(`Installing ${PACKAGE}@${HOST_VERSION} from pinned lock into ${INSTALL}`)
+  writeFileSync(join(INSTALL, 'package-lock.json'), readFileSync(HOST_LOCK))
   const result = run('npm', [
-    'install', '--ignore-scripts', '--no-audit', '--no-fund',
+    'ci', '--ignore-scripts', '--no-audit', '--no-fund',
     '--cache', join(HOMES, 'npm-cache'),
-  ], { cwd: INSTALL, stdio: 'pipe' })
+  ], { cwd: INSTALL, stdio: 'pipe', env: toolingEnv() })
   if (result.stdout) process.stdout.write(result.stdout)
   if (result.stderr) process.stderr.write(result.stderr)
   if (result.status !== 0) throw new Error(`npm install exited ${String(result.status)}`)
   const actual = version()
   if (actual !== HOST_VERSION) throw new Error(`installed version is ${actual}, expected ${HOST_VERSION}`)
-  console.log(`P0 host installed: ${PACKAGE}@${actual}`)
+  const lockSha256 = sha256(join(INSTALL, 'package-lock.json'))
+  if (lockSha256 !== lockDigest) throw new Error(`installed lock hash ${lockSha256} does not match pinned lock ${lockDigest}`)
+  writeFileSync(stampPath, JSON.stringify({ version: HOST_VERSION, lockSha256: lockDigest, sourceCommit: HOST_SOURCE_COMMIT }, null, 2) + '\n')
+  console.log(`P0 host installed: ${PACKAGE}@${actual}, lock ${lockDigest}`)
 }
 
 function version() {

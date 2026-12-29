@@ -2,7 +2,7 @@
 
 2026-12-30。工程约束已建。下列产品工作均待实施。先验证有可能推翻架构假设的宿主接口，再确定跨仓 API。对照[体验](product.md)和[架构](architecture.md)。
 
-2026-12-30 进展：P0 实验 A 已在固定宿主上通过 102 项正反例检查，见[实验 A 记录](p0/experiment-a.md)和[宿主基线](p0/host-baseline.md)。B–D 仍待实施。
+2026-12-30 进展：P0 实验 A 已在固定宿主上通过 102 项正反例检查，见[实验 A 记录](p0/experiment-a.md)；实验 B 通过 93 项检查，见[实验 B 记录](p0/experiment-b.md)；实验 C 通过 44 项真实 Web/Firefox 检查，见[实验 C 记录](p0/experiment-c.md)。D 仍待实施。
 
 ## 可复查的起点
 

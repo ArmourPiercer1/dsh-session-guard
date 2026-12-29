@@ -10,7 +10,10 @@
     "test": "node --test tests/engineering/*.test.mjs && node scripts/check.mjs",
     "p0:install": "node scripts/p0-host.mjs install",
     "p0:fingerprint": "node scripts/p0-host.mjs fingerprint",
-    "p0:a": "node tests/p0/experiment-a.mjs"
+    "p0:a": "node tests/p0/experiment-a.mjs",
+    "p0:b": "node tests/p0/experiment-b.mjs",
+    "p0:browser": "node scripts/p0-browser.mjs install",
+    "p0:c": "node tests/p0/experiment-c.mjs"
   },
   "devDependencies": {
     "typescript": "6.0.3"

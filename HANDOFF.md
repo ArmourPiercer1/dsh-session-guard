@@ -10,7 +10,7 @@
 
 ## 下一步
 
-依次读[体验](docs/product.md)、[架构](docs/architecture.md)和[计划](docs/plan.md)。P0 实验 A、B、C、D 已通过并合入 main；P1 基线（PR #7）和 P2 服务/审批（PR #8，merge `18852dc`）已合入 main。下一项是 P3 Officer（[PR #9](https://github.com/ArmourPiercer1/dsh-session-guard/pull/9)，草稿）；当前阶段不发布产品。
+依次读[体验](docs/product.md)、[架构](docs/architecture.md)和[计划](docs/plan.md)。P0 实验 A、B、C、D 已通过并合入 main；P1 基线（PR #7）、P2 服务/审批（PR #8，merge `18852dc`）和 P3 只读 Officer（PR #9，merge `e82774b`）已合入 main。下一项是 P4 普通会话权限面板与持久修改；当前阶段不发布产品。
 
 每轮交接在此追加 PR、提交、验证命令、证据与未解决项。机器生成日志留在忽略目录。
 
@@ -55,7 +55,7 @@
 - [PR #7](https://github.com/ArmourPiercer1/dsh-session-guard/pull/7)，分支 `p1/independent-baseline`，提交 c9e4f16。从 Team v0.4.0 固定提交 `67957acd751c8b33e0b2863cdf277aed9ffc1b24` 移植 policy、execution、dsh-adapter、session-guard 及 C launcher；包作用域改为 `@dsh-session-guard/*`，移除 Team 产品/角色/Team 工具/技能/外部工具/提问分支；Team 原仓库未改，没有运行时代码从 Team 目录导入。
 - 验证命令：`npm ci --ignore-scripts`、`npm run typecheck`（37 个源文件严格通过）、`npm run build`（通过；tarball SHA-256 `0939f1a3…`，静态 helper SHA-256 `9c748cfd…`）、`npm run p1:unit`（配置保护/信任/backend 3 组通过）、`npm run p1:ordinary`（**21 项通过**）、`npm test`。P1 的 CI job 通过；P0 job 仍同 PR 重跑。详见[P1 独立运行基线](docs/p1/independent-baseline.md)。
 - 普通会话回归：真实构建的 Guard tarball 安装到隔离 Web profile，真实 Firefox 选择“受限会话”（`dsh-guard-v040`），确认 `.dsh-guard/policy.yaml` 信任预览；模型工具集只有 `bash/grep/read`，允许 read 成功，workspace 未允许文件与策略文件 read 被 Guard 拒绝，bash 读未允许文件被沙箱拒绝（`No such file or directory`），未配置 write/edit/web 等工具不出现；宿主 permission 为 workspace-write，无 Full access。证据不含 launch token。
-- 未决：P1 版本 `0.0.0-p1`，不发布标签/附件；现有可安装版本仍是 Team 仓库 v0.4.0 的 Guard 包。P2 已合入 main（[PR #8](https://github.com/ArmourPiercer1/dsh-session-guard/pull/8)，merge `18852dc`）；P3 Officer 在 [PR #9](https://github.com/ArmourPiercer1/dsh-session-guard/pull/9)，P4 完整 Web 配置面板、P5 Team 消费者和 P6 独立发布尚未实现。`packages/session-guard` 暂不入根 workspaces，避免开发树中插件管理器解析到未构建本地符号链接；真实安装测试用构建 tarball。
+- 未决：P1 版本 `0.0.0-p1`，不发布标签/附件；现有可安装版本仍是 Team 仓库 v0.4.0 的 Guard 包。P2 已合入 main（[PR #8](https://github.com/ArmourPiercer1/dsh-session-guard/pull/8)，merge `18852dc`）；P3 Officer 已合入 main（[PR #9](https://github.com/ArmourPiercer1/dsh-session-guard/pull/9)，merge `e82774b`）；P4 完整 Web 配置面板、P5 Team 消费者和 P6 独立发布尚未实现。`packages/session-guard` 暂不入根 workspaces，避免开发树中插件管理器解析到未构建本地符号链接；真实安装测试用构建 tarball。
 
 ## 2026-12-30　P2 审批与服务
 
@@ -68,9 +68,9 @@
 
 ## 2026-12-30　P3 Officer
 
-- 分支 `p3/officer`，草稿 [PR #9](https://github.com/ArmourPiercer1/dsh-session-guard/pull/9)，从 P2 合并提交 `18852dc` 起。工作树 `.artifacts/worktrees/p3-officer`。尚未合入 main、未发布。
+- 分支 `p3/officer`，[PR #9](https://github.com/ArmourPiercer1/dsh-session-guard/pull/9)，从 P2 合并提交 `18852dc` 起；已合入 main（merge `e82774b`）。工作树 `.artifacts/worktrees/p3-officer`。未发布。
 - 已实现：`guardOfficer` 服务（`review`/`takeOver`/`cancel`/`pending`/`capabilities`）；独立 preset `dsh-guard-officer`；宿主 `subagents.startActivation` + `outputSchema`；首步固定 read/grep/glob/可配置 skill/structured_output；无 write/edit/bash/Web/MCP/递归；Guard 侧路径/符号链接/`.dsh-guard`/技能白名单/tool 面二次守卫；子会话首步前 read-only + approval never；受控技能与 compaction；超时/取消/接管/无结构化/失败统一清理并移除子 Agent。
 - 本地验证：`npm run p3:officer`（**55 项**）、`npm run p3:verify`（严格类型/构建/P1 单测/P2 单测/P3 lifecycle 单测（5 项）/P1 普通回归/P2 gate/P2 service/P3 Officer）通过。P3 集成使用真实 Guard tarball、真实 Web 宿主、真实 subagents/preset、真实 read/grep/glob/skill/compaction/structured_output、真实父/子 Agent 与 Firefox；证据在 `tests/homes/p0/evidence/p3-officer-*`。CI `.github/workflows/p3-officer.yml` 已加入；P1/P2 工作流继续回归。
 - 独立审查：首轮报告 `.artifacts/research/review-p3.md`，后续 `.artifacts/research/review-p3-followup.md`。复审结论为残余 Blocker 0，可作 P3 引擎基线合入。已修：早接管/早取消/早超时被 activationError 覆盖、5s 后迟到 activation 不 dispose、reason/uncertainties 多行或超长、`.dsh-guard` 符号链接目标、首步前 read-only 观察、默认根技能请求、activation.childId 错绑、Officer 配置失败拖垮 Guard。
 - 边界：P3 引擎尚未接入 P2 ask/用户路由和普通会话面板（P4）；用户接管在 P3 通过服务 owner fetch 通道验证，真实交互 UI 留 P4；Officer 预设未绑定时会被 Guard 拒绝所有工具并追加只读，但是否在用户预设选择器隐藏留 P4；短 bash 默认禁用（只读 shell 的网络/凭据边界未证明）；同一父会话当前只允许一个 active Officer 请求；技能目录/压缩阈值来自 Guard 插件配置（profile patch），P4 做预期修订的持久化设置；同进程受信服务，不做远程认证。复审残余非阻塞：单行≤500 的 reason/uncertainties 仍可能复述允许资料的短凭据/片段（P4 展示脱敏）；activation 返回前按父会话暂挂的窗口；dispose 超时/失败、父 dispose/卸载重载、P4 决策元数据、默认技能 catalog 可见性待补；Guard 当前仅支持 DSH Web profile。
-- 接手：先检查 PR #9 CI，并派发独立审查；按发现修复后标记 ready/merge，然后进入 P4。
+- 接手：P3 已通过本地 `p3:verify`、独立复审（`.artifacts/research/review-p3.md` 和 `review-p3-followup.md`）与 CI 并已合入 main；按 plan 进入 P4。

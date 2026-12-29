@@ -252,6 +252,13 @@ try {
   const liveChild = liveBefore.find(agent => agent.sessionId === takeover.child?.sessionId)
   check('p3-child-sandbox-read-only', liveChild?.sandboxOverride === 'read-only', JSON.stringify(liveBefore))
   check('p3-child-approval-never', readJsonl(observerLog).find(entry => entry.event === 'agent-created' && entry.sessionId === takeover.child?.sessionId)?.approvalOverride === 'never', 'child approval policy is never')
+  const busy = await call('/api/p3-officer/start', {
+    parentSessionId: parent.sessionId,
+    request: { id: 'p3-busy', title: 'P3-BUSY', summary: 'must not run concurrently', checkItems: [], allowedPaths: [], skills: [] },
+  })
+  const busyResult = await resultFor('p3-busy')
+  check('p3-single-active-review', busy.body?.ok === true && busyResult.body?.ok === false && /already active for this parent/.test(busyResult.body?.error ?? ''), JSON.stringify({ start: busy.body, result: busyResult.body }))
+  check('p3-busy-created-no-child', (await officerChildren()).filter(entry => entry.parentSession === parent.sessionId).length === 4, JSON.stringify(await officerChildren()))
   const taken = await call('/api/p3-officer/takeover', { id: 'p3-takeover', decision: 'reject', reason: 'P3 human takeover' })
   check('p3-human-takeover-accepted', taken.body?.ok === true && taken.body.taken === true, JSON.stringify(taken.body))
   const takeoverResult = await resultFor('p3-takeover')

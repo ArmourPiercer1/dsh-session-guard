@@ -54,7 +54,7 @@ Officer 只把结构化决定（`decision`/`reason`/`evidence`/`uncertainties`�
 
 ## 5. 验收证据
 
-`npm run p3:officer`（**44 项检查**）使用真实 Guard tarball、真实 Web 宿主、真实 `subagents`、真实 preset、真实 read/grep/glob/skill/compaction/structured_output、真实父/子 Agent 与 Firefox；只有 LLM 和测试 owner fetch 消费者是测试垫片。证据在 `tests/homes/p0/evidence/p3-officer-*`。
+`npm run p3:officer`（**46 项检查**）使用真实 Guard tarball、真实 Web 宿主、真实 `subagents`、真实 preset、真实 read/grep/glob/skill/compaction/structured_output、真实父/子 Agent 与 Firefox；只有 LLM 和测试 owner fetch 消费者是测试垫片。证据在 `tests/homes/p0/evidence/p3-officer-*`。
 
 本地套件：`npm run p3:verify` 依次运行严格类型、构建、P1 单测、P2 单测、P1 普通回归、P2 gate、P2 service 和 P3 officer。CI `.github/workflows/p3-officer.yml` 已在 PR 检查 typecheck/build/unit/P3；P2 工作流同时复跑 P2 集成。
 

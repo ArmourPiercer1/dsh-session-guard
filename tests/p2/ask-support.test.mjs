@@ -21,7 +21,6 @@ test('every ask-capable tool has an argument-to-effect mapping', () => {
     const mapped = approvalEffectsFor(name, sample)
     assert.ok(mapped, `adapter must understand ask tool ${name}`)
     assert.deepEqual(mapped.map(item => item.effect).sort(), [...effects].sort(), `adapter effects differ for ${name}`)
-    assert.equal(approvalSummaryFor(name, sample), approvalSummaryFor(name, sample))
   }
 })
 
@@ -38,4 +37,6 @@ test('human approval summaries expose the exact command, path and url and saniti
   assert.match(approvalSummaryFor('web_search', { queries: ['first', 'second'] }), /first.*second/)
   assert.doesNotMatch(sanitizeApprovalText('bad\nline\u0007'), /\u0007/)
   assert.match(sanitizeApprovalText('bad\nline'), /\\n/)
+  assert.match(sanitizeApprovalText('safe\u202Eoverride'), /U\+202E/)
+  assert.match(sanitizeApprovalText('a'.repeat(2000)), /truncated; 2000 chars total/)
 })

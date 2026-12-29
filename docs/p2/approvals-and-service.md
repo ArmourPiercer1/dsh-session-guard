@@ -39,7 +39,7 @@ Gate 的实际流程：
 2. 只有效果判定为 `ask` 才进入审批，不把 `deny` 变成询问；
 3. 调用宿主 `ctx.approval.request`，携带宿主 Agent、工具名、callId、原因和由 Guard deadline 与调用 signal 组合出的 AbortSignal；
 4. 将宿主结果映射到本地状态机（`allow-once`、`reject`、`cancel`/`unavailable`）；宿主不可用、异常、超时或取消一律拒绝；
-5. 批准请求的 reason/displayReason 由工具参数生成（bash 显示 command，FS 显示 file_path，grep/glob 显示 pattern/path，Web 显示 URL/queries；不使用模型自写的 description 代替），控制字符被转义后再展示；
+5. 批准请求的 reason/displayReason 由工具参数生成（bash 显示 command，FS 显示 file_path，grep/glob 显示 pattern/path，Web 显示 URL/queries；不使用模型自写的 description 代替），C0/C1 控制字符、Unicode 格式字符（如双向覆盖/零宽）和行分隔符会被显式转义后再展示；超长参数在 1600 字符处截断并写入 `truncated; N chars total` 提示（当前仍未展示全部内容，属于已知限制）；
 6. 批准后记录本次调用的 grant 并返回 `next()`；`tools/guard` 只接受已批准本次调用，否则拒绝；
 7. `tools/result` 将执行结果结算为 `executed/failed`；reader 暂停或关闭时把未结清执行清为过期/未知。
 
@@ -63,6 +63,8 @@ Gate 的实际流程：
 - 宿主审批在无回答者或回答者返回 `unavailable` 时拒绝，这是 fail-closed；P2 gate 的回答者插件模式覆盖 `unavailable` 拒绝路径，真实无回答者场景仍沿用 P0 B 证据，P2 没有另建 headless 实例。
 - 审批等待没有持久化到磁盘；P2 状态机是内存状态。持久化审计/恢复留 P3/P4/P6。
 - 工具 `tools/pre-execute` 的审批目前由 Guard reader 直接调用宿主审批，而后再进入 `tools/guard`；绑定授权按调用对象生效。P2 实测确认宿主调用顺序是 pre-execute → Guard guard。
+- 执行回执窗口当前为 30 分钟，超过窗口且仍无 `tools/result` 才会被 sweep 为 `unknown`；`unknown` 可能在下一次状态机操作时才出现。真实慢命令的超窗路径尚无集成用例，只有状态机单测。
+- 同进程作弊插件直接调用工具定义 `execute` 绕过整个宿主管道不在第一版受信插件契约内；这一边界与后续执行层 grant 硬化记录在 [架构](../architecture.md)。
 
 ## 3. 版本化消费者服务与会话租约
 
@@ -88,7 +90,7 @@ Guard 插件通过 Cordis `ctx.provide('sessionGuard', ...)` 提供版本化服�
 - `revoke` 后真实 read 调用被租约拒绝，且必须 `close` 后才能重新建立租约；
 - `close`、重复 `close` 幂等；即使通过 Guard 状态接口重新绑定，closed 租约仍拒绝后续工具调用；关闭后新的 `establish` 租约恢复 `read`。
 
-当前协议只实现 P2 所需的建立、权限变更、撤权、关闭四个生命周期。`establish` 只接受已经由宿主信任的 Guard 会话；`revoke` 后同一会话需先 `close` 才能重新 `establish`，测试覆盖了该冲突和 close 后可重建。`close` 后即使 Guard 状态接口重新绑定，closed 租约仍阻断调用；新 `establish` 才恢复一个合法租约。查询/订阅、路径级消费者上限、审批身份传递、把消费者上限映射为工具隐藏，以及远程认证属于后续阶段（尤其 P5 Team 消费者）的协议扩展；当前 `sessionGuard` 服务版本与接口是后续扩展的基线。
+当前协议只实现 P2 所需的建立、权限变更、撤权、关闭四个生命周期。`establish` 只接受已经由宿主信任的 Guard 会话；`revoke` 后同一会话需先 `close` 才能重新 `establish`，测试覆盖了该冲突和 close 后可重建。`close` 后即使 Guard 状态接口重新绑定，closed 租约仍阻断调用；新 `establish` 才恢复一个合法租约。close 会先要求 Guard 释放当前绑定，用户 Guard 面板若继续工作需要重新通过状态接口 re-arm（测试中在 close 后显式调用过该接口）；消费者插件崩溃/卸载时租约不会自动释放，需要重新加载消费者并显式 close/重新建立，这项监督/订阅能力留给 P5。查询/订阅、路径级消费者上限、审批身份传递、把消费者上限映射为工具隐藏，以及远程认证属于后续阶段（尤其 P5 Team 消费者）的协议扩展；当前 `sessionGuard` 服务版本与接口是后续扩展的基线。
 
 ## 4. 运行与验收
 

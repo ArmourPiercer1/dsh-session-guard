@@ -11,8 +11,10 @@ function object(value: unknown): Record<string, unknown> | undefined {
 export function sanitizeApprovalText(value: unknown, limit = 1600): string {
   const text = String(value)
     .replace(/\r/g, '\\r').replace(/\n/g, '\\n').replace(/\t/g, '\\t')
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '?')
-  return text.length <= limit ? text : text.slice(0, limit) + '…'
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, '?')
+    .replace(/\p{Cf}/gu, char => `[U+${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}]`)
+    .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
+  return text.length <= limit ? text : `${text.slice(0, limit)}… [truncated; ${text.length} chars total]`
 }
 
 export function approvalEffectsFor(name: string, args: unknown): readonly Effect[] | undefined {

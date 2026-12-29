@@ -102,7 +102,11 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       const priorId = bySession.get(sessionId)
       if (priorId !== undefined) {
         const prior = leases.get(priorId)
-        if (prior !== undefined && prior.state !== 'closed') return fail('CONFLICT', 'the session already has an active consumer lease')
+        if (prior !== undefined && prior.state !== 'closed') {
+          return fail('CONFLICT', prior.state === 'revoked'
+            ? 'close the revoked consumer lease before establishing a new one'
+            : 'the session already has an active consumer lease')
+        }
       }
       const leaseId = randomUUID()
       const record: LeaseRecord = { leaseId, sessionId, consumer, tools: tools ?? undefined, revision: 1, state: 'active' }

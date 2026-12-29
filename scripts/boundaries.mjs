@@ -28,13 +28,15 @@ const packages = new Map(Object.entries({
   execution: { uses: ['policy'] },
   'dsh-adapter': { uses: ['policy', 'execution', 'approval'] },
   approval: { uses: [] },
-  'session-guard': { uses: ['policy', 'execution', 'dsh-adapter', 'approval'] },
+  officer: { uses: ['dsh-adapter'] },
+  'session-guard': { uses: ['policy', 'execution', 'dsh-adapter', 'approval', 'officer'] },
 }))
 const packageBuiltins = new Map(Object.entries({
   policy: new Set(['node:crypto']),
   execution: 'all',
   'dsh-adapter': 'all',
   approval: 'all',
+  officer: 'all',
   'session-guard': 'all',
 }))
 const packagePeers = new Map(Object.entries({
@@ -42,6 +44,7 @@ const packagePeers = new Map(Object.entries({
   execution: new Set(),
   'dsh-adapter': new Set(),
   approval: new Set(),
+  officer: new Set(),
   'session-guard': new Set(['yaml', '@deepseek-ai/dsh-home-paths']),
 }))
 

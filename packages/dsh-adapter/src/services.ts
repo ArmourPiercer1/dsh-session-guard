@@ -11,7 +11,18 @@ export type HostScope = {
 }
 export type Agent = Readonly<{
   id:string; ctx:HostScope
-  session:{id:string; header:{cwd?:string; agentPreset?:string}}
+  session:{id:string; header:{cwd?:string; agentPreset?:string; origin?:string|null; parentSession?:string}; append?: (event:string, data:unknown)=>unknown}
+}>
+export type SubagentActivation = Readonly<{
+  childId: string
+  result: Promise<Readonly<{ stopReason?: string; structured?: unknown }>>
+  dispose(): Promise<void>
+}>
+export type SubagentHost = Readonly<{
+  startActivation(input: Readonly<{
+    provider: 'spawn'; label?: string; name?: string; parent: Agent; prompt: readonly unknown[]
+    signal?: AbortSignal; delivery?: 'caller'; agentPreset?: string; outputSchema?: unknown
+  }>): Promise<SubagentActivation>
 }>
 export type Execution = Readonly<{agent:Agent; name:string; host?:unknown; definition?:unknown; signal?:AbortSignal; callId?:string; arguments?:unknown}>
 export type WorkspaceRoot = Readonly<{ path:string; sessionIds:readonly string[] }>
@@ -26,6 +37,7 @@ export type ApprovalHost = Readonly<{
 
 export type Host = {
   approval?: ApprovalHost
+  subagents?: SubagentHost
   loader: {
     builtins: Record<string,unknown>
     import?: (name: string, getOuterStack?: (...args: unknown[]) => unknown) => Promise<unknown>
@@ -38,7 +50,7 @@ export type Host = {
     composedPreset(scope:HostScope):unknown
     presetForSession(session:Agent['session']):unknown
   }
-  agents:{get(id:string):Agent|undefined}
+  agents:{get(id:string):Agent|undefined; list?():readonly Agent[]}
   workspaceRegistry?: WorkspaceRegistry
   fs:{
     resolve(path:string, options:{cwd:string;signal?:AbortSignal}):Promise<unknown>
@@ -60,6 +72,8 @@ export type Host = {
   on(event:'tools/pre-execute', handler:(exec:Execution,next:()=>Promise<unknown>)=>Promise<unknown>):()=>void
   on(event:'tools/result', handler:(exec:Execution,result:unknown)=>unknown):()=>void
   on(event:'agent-preset/selected',handler:(id:string)=>void):()=>void
+  on(event:'agent/created', handler:(event:{agent:Agent; source?:string})=>unknown):()=>void
+  on(event:'agent/disposed', handler:(event:{agent:Agent})=>unknown):()=>void
   on(event:'dispose', handler:()=>void|Promise<void>):()=>void
 }
 export type Binding = Readonly<{

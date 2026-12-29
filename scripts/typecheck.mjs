@@ -16,7 +16,7 @@ function files(dir) {
   return out
 }
 
-const rootNames = ['packages/policy/src', 'packages/execution/src', 'packages/dsh-adapter/src', 'packages/approval/src', 'packages/session-guard/src']
+const rootNames = ['packages/policy/src', 'packages/execution/src', 'packages/dsh-adapter/src', 'packages/approval/src', 'packages/officer/src', 'packages/session-guard/src']
   .flatMap(dir => files(dir))
 const options = {
   strict: true, noEmit: true, allowImportingTsExtensions: true,

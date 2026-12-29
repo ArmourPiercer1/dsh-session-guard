@@ -68,3 +68,5 @@ Team 决定给谁分配技能与 MCP 服务，Guard 约束实际可用能力。L
 固定基础工具为 read、grep、glob、受约束的短进程 bash 和结果提交。不挂载写入、编辑、持久 PTY、再次申请、创建成员和递归委派工具。Web、MCP、技能默认关闭，只允许预先登记且可兑现限制的能力。无法证实副作用边界的 MCP 不开放。只读文件系统不会自动隔离网络、凭据、宿主套接字或进程。只读 shell 如不能同时满足这些限制，拒绝该审批配置或交还用户。
 
 决定限定为批准、拒绝、转交用户。输出包含简短理由、核对项与证据引用，不包含模型私有推理、凭据或完整文件。模型只可提交本次结果，不能选择另一请求或更改策略。用户接管、撤权、超时、取消、模型失败和重载共用一条清理路径。释放激活实例、沙箱、临时目录及所有后代进程后再结算。不得复活旧 Officer 或沿用上次审批上下文。轨迹和子会话留存限制见[用户体验](product.md)。
+
+**P3 实现基线（2026-12-30）。** Guard 通过独立 `guardOfficer` Cordis 服务和独立 preset `dsh-guard-officer` 调用宿主 `subagents.startActivation`（outputSchema、`delivery: caller`）。子请求只获得宿主 read/grep/glob、配置的可信 skill 和 structured_output；write/edit/bash/Web/MCP/递归不挂载，短 bash 因无法证明只读网络与凭据边界而默认禁用。父会话/工作区、每次允许路径与技能白名单由服务/guard 核验，首步前子会话 sandbox 为 read-only、approval 为 never；所有结束路径先停止绑定并 await activation.dispose，迟到结果丢弃。P3 的 Officer 尚未接入 P2 工具 ask 的用户 Router/审批卡片（P4）和 Team 审批目标（P5）；当前测试消费者是可注入的 owner 通道，真实接管 UI 和 Officer 设置持久化留 P4。同进程 `guardOfficer` 是受信服务，不是模型工具。

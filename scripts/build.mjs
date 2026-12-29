@@ -59,7 +59,7 @@ export function verifyInputs(product, inputs) {
     assert(id.startsWith('packages/') && posix.normalize(id) === id &&
       !id.includes('/dist/') && !id.includes('/test/'), 'unexpected input ' + id)
     if (product === 'guard') {
-      assert(/^packages\/(session-guard|dsh-adapter|execution|policy|approval)\/src\//.test(id), 'foreign input ' + id)
+      assert(/^packages\/(session-guard|dsh-adapter|execution|policy|approval|officer)\/src\//.test(id), 'foreign input ' + id)
     }
   }
   assert(inputs.includes(entry), 'missing product entry ' + entry)

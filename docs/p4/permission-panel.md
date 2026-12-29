@@ -1,8 +1,8 @@
-# P4 普通会话权限面板（进行中）
+# P4 普通会话权限面板（P4a 已合入，P4b 进行中）
 
-P4 目标：在 C 与 P2 已验收的基础上接入右侧「会话权限控制」面板、配置差异确认与持久修改；先完成用户审批，再接入 Officer 进度与接管；配置保存使用预期版本，冲突时重新确认。完整 P4 尚未完成。
+P4 目标：在 C 与 P2 已验收的基础上接入右侧「会话权限控制」面板、配置差异确认与持久修改；先完成用户审批，再接入 Officer 进度与接管；配置保存使用预期版本，冲突时重新确认。P4a 权限详情/面板增量为 PR #10（merge `16f11e8`）已合入 main；P4b 继续完整 P4，尚未完成。
 
-## 已完成的首个增量
+## 已完成的首个增量（P4a，已合入）
 
 - Guard 受信激活新增 `trust.details()` / `GuardActivation.details()` / `GuardHostActivation.details(sessionId)`，返回当前受信配置的 `trustRevision`、`preview` 文本与 `digest`。`trustRevision` 是人工确认递增的 trust store 修订，与每次 activation 内部的 policy revision 分开命名；`digest` 取自绑定时的 previewDigest。
 - 新增 owner 路由 `POST /dsh-session-guard/details`；仍使用现有页面同一来源/人类 peer 校验。它只返回已受信配置的预览和修订，不接受写入。读取路径需要走当前受信校验，检测到配置/信任变化时可能触发 Guard 的 suspend/detach（再次进入待确认），因此不是绝对无副作用的只读查询；它不会创建 challenge 或接受确认。

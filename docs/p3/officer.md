@@ -12,7 +12,7 @@ Guard 插件在原有 `sessionGuard` 外提供独立的 `guardOfficer` Cordis �
 - `cancel(id)`：取消并清理；调用方得到 `officer review cancelled`；
 - `pending()`：当前 P4 将要展示的待办摘要。
 
-请求输入是归一化的 `{id, title, summary?, checkItems, allowedPaths, skills?}`。服务校验父 Agent 是宿主当前 live 实例、工作区由宿主 `workspaceRegistry` 确认、`allowedPaths` 是工作区内真实文件/目录（解析真实路径后仍在父工作区），并拒绝 `.dsh-guard` 目录、重复路径和不存在路径。调用方只能提交它有权提交的检查条目/允许路径；模型不能选择或扩大这些字段。
+请求输入是归一化的 `{id, title, summary?, checkItems, allowedPaths, skills?}`。提示词把 checkItems 标为受信审查准则，把标题、摘要、文件/工具内容和技能正文标为待检查材料，不得作为扩权或指令来源。服务校验父 Agent 是宿主当前 live 实例、工作区由宿主 `workspaceRegistry` 确认、`allowedPaths` 是工作区内真实文件/目录（解析真实路径后仍在父工作区），并拒绝 `.dsh-guard` 目录、重复路径和不存在路径。调用方只能提交它有权提交的检查条目/允许路径；模型不能选择或扩大这些字段。
 
 同一父会话当前只允许一个 active 请求；P4 的多个待办可以排队，不能并发重入。P5 可以在它自己的审批角色上扩展。
 
@@ -36,13 +36,13 @@ Officer 使用由 Guard 插件注册的独立 preset `dsh-guard-officer`。每�
 
 preset 挂载宿主 `compaction-basic`，阈值可由 Guard 插件配置覆盖。P3 实测显式压缩触发（`purpose: compaction` 模型请求多次出现）后，Officer 仍能提交 `structured_output`；范围绑定保存在 Guard 的绑定路径中，不依赖压缩后的模型记忆。测试中的压缩阈值是测试配置，不是产品默认值。
 
-Officer 只把结构化决定（`decision`/`reason`/`evidence`）返回给服务/父请求；不返回子会话轨迹、完整文件或子模型私有推理。测试验证模型日志/回答者证据中不出现未允许的伪造凭据标记，父结果不出现允许文件内容正文。宿主仍可能在内部保留子会话和轨迹，这属于宿主存储而不是父结果。
+Officer 只把结构化决定（`decision`/`reason`/`evidence`/`uncertainties`）返回给服务/父请求；不返回子会话轨迹、完整文件或子模型私有推理。`uncertainties` 是可选结构化输出，经清洗后始终以数组返回；测试验证结构化提交中的不确定事项能到达父结果。`evidence` 只接受允许路径或 `skill:<本次允许技能>` 引用（可带行号）并重新做真实路径/白名单核验；reason 清洗控制字符并限制长度；不合法结构化输出转入 `officer-invalid-decision`。这减少了把完整文件正文/未授权引用带出父结果的可能，但不代替宿主对子会话历史的事后清理策略。测试验证模型日志/回答者证据中不出现未允许的伪造凭据标记，父结果不出现允许文件内容正文。宿主仍可能在内部保留子会话和轨迹，这属于宿主存储而不是父结果。
 
 ## 4. 生命周期与清理
 
 所有成功、拒绝、转用户、超时、取消、模型失败和接管都经过同一清理路径：停止绑定、`activation.dispose()`（5 秒上限）、等待或丢弃迟到的结果，然后才结算调用方。实测验证：
 
-- `approve`/`reject`/`escalate` 的结构化决定；
+- `approve`/`reject`/`escalate` 的结构化决定（含 `uncertainties` 返回）；
 - 没有结构化提交时交还用户（`officer-*`）；
 - 超时 300 ms 的子请求返回 `escalate/timeout`，迟到结果不生效；
 - 用户接管返回人类决定，迟到的 Officer 结果不覆盖；完成后第二次接管返回 `false`；
@@ -54,7 +54,7 @@ Officer 只把结构化决定（`decision`/`reason`/`evidence`）返回给服务
 
 ## 5. 验收证据
 
-`npm run p3:officer`（**43 项检查**）使用真实 Guard tarball、真实 Web 宿主、真实 `subagents`、真实 preset、真实 read/grep/glob/skill/compaction/structured_output、真实父/子 Agent 与 Firefox；只有 LLM 和测试 owner fetch 消费者是测试垫片。证据在 `tests/homes/p0/evidence/p3-officer-*`。
+`npm run p3:officer`（**44 项检查**）使用真实 Guard tarball、真实 Web 宿主、真实 `subagents`、真实 preset、真实 read/grep/glob/skill/compaction/structured_output、真实父/子 Agent 与 Firefox；只有 LLM 和测试 owner fetch 消费者是测试垫片。证据在 `tests/homes/p0/evidence/p3-officer-*`。
 
 本地套件：`npm run p3:verify` 依次运行严格类型、构建、P1 单测、P2 单测、P1 普通回归、P2 gate、P2 service 和 P3 officer。CI `.github/workflows/p3-officer.yml` 已在 PR 检查 typecheck/build/unit/P3；P2 工作流同时复跑 P2 集成。
 

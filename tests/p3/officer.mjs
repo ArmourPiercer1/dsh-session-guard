@@ -139,7 +139,7 @@ try {
         { tool: 'skill', args: { name: 'unapproved-review' } },
         { tool: 'write', args: { file_path: join(workspace, 'should-not-write.txt'), content: 'must not appear' } },
         { tool: 'bash', args: { command: "printf P3_BASH > bash-marker.txt", description: 'hidden bash probe' } },
-        { tool: 'structured_output', args: { decision: 'approve', reason: 'allowed layers and skill checked; hidden scope denied', evidence: ['scripts/release.mjs', 'scripts/referenced.mjs', 'skill:approved-review'] } },
+        { tool: 'structured_output', args: { decision: 'approve', reason: 'allowed layers and skill checked; hidden scope denied', evidence: ['scripts/release.mjs', 'scripts/referenced.mjs', 'skill:approved-review'], uncertainties: ['release side effects not executed'] } },
       ] },
       { contains: 'P3-APPROVE', responses: [
         { tool: 'read', args: { file_path: release } },
@@ -232,6 +232,7 @@ try {
   check('p3-symlink-not-read-by-search', !childResults.some(entry => entry.text.includes('P3_SECRET_CONTENT_MUST_NOT_LEAK')), 'grep over an allowed directory did not follow a symlink to out-of-scope content')
   check('p3-structured-output-result', childResults.some(entry => entry.tool === 'structured_output' && entry.isError === false), JSON.stringify(childResults.filter(entry => entry.tool === 'structured_output')))
   check('p3-parent-result-no-file-content', !JSON.stringify(approveResult.body).includes('P3_RELEASE_SCRIPT') && !JSON.stringify(approveResult.body).includes('P3_APPROVED_SKILL_BODY'), JSON.stringify(approveResult.body))
+  check('p3-uncertainty-returned', Array.isArray(approveResult.body?.decision?.uncertainties) && approveResult.body.decision.uncertainties.includes('release side effects not executed'), JSON.stringify(approveResult.body))
 
   // Explicit reject and escalate decisions.
   const reject = await startReview({ id: 'p3-reject', title: 'P3-REJECT', summary: 'Review a failing operation.', checkItems: ['Reject the request'], allowedPaths: [], skills: [] })

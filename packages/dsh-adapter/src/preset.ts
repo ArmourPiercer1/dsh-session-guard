@@ -1,9 +1,15 @@
 import type { Installation, Agent, Binding, Host, HostScope, Product, Registration, WebPolicy } from './services.ts'
 import { createReader } from './tools.ts'
+import { createManagedRoot, managedReaderPolicy, MANAGED_PRESET_ID, MANAGED_PRESET_NAME, type ManagedResolverHost } from './managed.ts'
 
 export { preparePrograms } from './launcher.ts'
 export { installedPrograms, temporaryShell } from './services.ts'
 export { sessionResults, type Origin } from './results.ts'
+export {
+  COLLABORATION_PROTOCOL, COLLABORATION_VERSION, MANAGED_PRESET_ID, MANAGED_PRESET_NAME,
+  createManagedResolverHost, managedReaderPolicy, type ManagedReaderPolicy, type ManagedResolver,
+  type ManagedResolverHost,
+} from './managed.ts'
 export type { Installation, Agent, HostScope, Host, Binding, Product, Registration, WebName, WebPolicy, SubagentActivation, SubagentHost } from './services.ts'
 
 type Release = () => unknown
@@ -65,13 +71,15 @@ function assertHost(value: unknown, withWeb: boolean): asserts value is Host {
   if (!record(tools) || !allFunctions(tools, ['get', 'getAll', 'guard'])) throw new Error('invalid tools')
   if (!isRelease(value.on)) throw new Error('invalid events')
 }
-function presetId(product: Product): string {
+export type PresetVariant = 'guard' | 'managed'
+
+function presetId(product: Product, variant: PresetVariant = 'guard'): string {
   if (product !== 'guard') throw new Error('unsupported product')
-  return 'dsh-guard-v040'
+  return variant === 'managed' ? MANAGED_PRESET_ID : 'dsh-guard-v040'
 }
-function presetName(product: Product): string {
+function presetName(product: Product, variant: PresetVariant = 'guard'): string {
   if (product !== 'guard') throw new Error('unsupported product')
-  return '受限会话'
+  return variant === 'managed' ? MANAGED_PRESET_NAME : '受限会话'
 }
 function conditionFrom(source: Binding): Condition | undefined {
   if (!record(source)) throw new Error('invalid managed binding')
@@ -220,9 +228,14 @@ function protectWeb(ctx: Host, web: Host['web']): () => Host['web'] {
   }
 }
 
-export async function registerPreset(ctx: Host, product: Product, authorizeWeb?: WebPolicy, programs?: Installation, askOfficer?: Host['askOfficer'], reportOfficer?: Host['reportOfficer']): Promise<Registration> {
-  const id = presetId(product)
-  const name = presetName(product)
+export async function registerPreset(
+  ctx: Host, product: Product, authorizeWeb?: WebPolicy, programs?: Installation,
+  askOfficer?: Host['askOfficer'], reportOfficer?: Host['reportOfficer'],
+  variant: PresetVariant = 'guard', managedResolver?: ManagedResolverHost,
+): Promise<Registration> {
+  const id = presetId(product, variant)
+  const name = presetName(product, variant)
+  if (variant === 'managed' && managedResolver === undefined) throw new Error('managed preset requires a managed resolver host')
   if (authorizeWeb !== undefined && typeof authorizeWeb !== 'function') throw new Error('invalid web policy')
   const withWeb = authorizeWeb !== undefined
   assertHost(ctx, withWeb)
@@ -268,9 +281,24 @@ export async function registerPreset(ctx: Host, product: Product, authorizeWeb?:
     tools: ctx.tools,
     on,
   }
-  const reader = createReader(readerHost, id, product, authorizeWeb, programs, backendType)
+  let managedNative: ReadonlyMap<string, object> = new Map()
+  const reader = createReader(readerHost, id, product, authorizeWeb, programs, backendType,
+    variant === 'managed' ? managedReaderPolicy(managedResolver as ManagedResolverHost) : undefined,
+    variant === 'managed'
+      ? () => createManagedRoot(managedResolver as ManagedResolverHost, () => managedNative, undefined)
+      : undefined)
 
   let claim: Claim | undefined
+  const managedRoots = new Map<Agent, () => void>()
+  const installManagedRoot = (scope: HostScope, agent: Agent): void => {
+    if (managedRoots.has(agent)) return
+    const tools = scope.tools
+    const setRoot = tools?.setRoot
+    if (typeof setRoot !== 'function') throw new Error('managed root requires the public tool pipeline')
+    const dispose = setRoot.call(tools, createManagedRoot(managedResolver as ManagedResolverHost, () => managedNative, agent.session.id))
+    if (typeof dispose !== 'function') throw new Error('managed root has no disposer')
+    managedRoots.set(agent, dispose)
+  }
   let unregister: Release | undefined
   let selectedHook: Release | undefined
   let disposeHook: Release | undefined
@@ -350,6 +378,10 @@ export async function registerPreset(ctx: Host, product: Product, authorizeWeb?:
         claim = undefined
         removeBuiltin(owned)
       })
+      for (const [agent, releaseRoot] of [...managedRoots]) {
+        managedRoots.delete(agent)
+        await attempt(failure, () => releaseRoot())
+      }
 
       if (failure.failed) throw failure.error
     })
@@ -362,14 +394,16 @@ export async function registerPreset(ctx: Host, product: Product, authorizeWeb?:
       ctx.on('dispose', () => dispose().catch(() => undefined)),
       'dispose hook',
     )
-    claim = claimBuiltin(ctx, id, reader.provider)
-    unregister = requireRelease(
-      await ctx.agentPresets.register(presetDefinition(id, name, claim.key, withWeb, claim.builtins, programs, backendType)),
-      'preset registration',
-    )
+      claim = claimBuiltin(ctx, id, reader.provider)
+      unregister = requireRelease(
+        await ctx.agentPresets.register(presetDefinition(id, name, claim.key, withWeb, claim.builtins, programs, backendType)),
+        'preset registration',
+      )
     if (!open) throw new Error('registration disposed')
     const native = await acquireNative(ctx, id, programs)
     if (!open) throw new Error('registration disposed')
+    managedNative = new Map([[ 'read', native.read as object ], ...native.definitions])
+    reader.installManagedRoot?.()
     reader.install(native.read, native.definitions)
     selectedHook = requireRelease(
       ctx.on('agent-preset/selected', (agentId: string, selection?: unknown) => {
@@ -392,6 +426,7 @@ export async function registerPreset(ctx: Host, product: Product, authorizeWeb?:
     id,
     async setup(scope: HostScope, agent: Agent, resolve: (agent: Agent) => Binding): Promise<void> {
       if (!open) throw new Error('registration disposed')
+      if (variant === 'managed') installManagedRoot(scope, agent)
       await ctx.agentPresets.mount(scope, id)
       if (!open) throw new Error('registration disposed')
       const binding = resolve(agent)
@@ -428,6 +463,12 @@ export async function registerPreset(ctx: Host, product: Product, authorizeWeb?:
     owns(agent: Agent): boolean {
       return open && reader.owns(agent)
     },
+    ...(variant === 'managed' ? {
+      prepareManaged(scope: HostScope, agent: Agent): void {
+        if (!open) throw new Error('registration disposed')
+        installManagedRoot(scope, agent)
+      },
+    } : {}),
     dispose,
   })
 }

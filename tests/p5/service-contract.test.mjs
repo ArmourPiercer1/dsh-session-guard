@@ -28,15 +28,15 @@ function harness(options = {}) {
   return { sessionId, host, activation, getRetire: () => retireCalls, getCeiling: () => ceiling }
 }
 
-test('P5 protocol v1.1 preserves P2 lease behavior and adds reservation/TTL vocabulary', async () => {
+test('P5 protocol v1.2 preserves P2/v1.1 lease behavior and advertises managed features', async () => {
   const h = harness()
   const { service, dispose } = createGuardSessionService(h.host, h.activation)
   try {
     assert.equal(SERVICE_PROTOCOL.major, 1)
-    assert.equal(SERVICE_PROTOCOL.minor, 1)
+    assert.equal(SERVICE_PROTOCOL.minor, 2)
     assert.equal(typeof service.pending, 'undefined')
     const caps = service.capabilities()
-    assert.equal(caps.protocol.minor, 1)
+    assert.equal(caps.protocol.minor, 2)
     assert.equal(caps.visibility, 'deny-only')
     assert.equal(caps.transport, 'in-process')
     assert.equal(caps.approval, 'host')

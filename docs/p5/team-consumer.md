@@ -1,8 +1,8 @@
 # P5 Team 消费者
 
-**P5.1 生产契约提案：** [受管会话生产契约 v1.2](managed-session-contract.md)（待实现/审查；P5/P6 未完成）。PR #17 的 scoped-root 实验是可行性证据，不是生产实现。
+**P5.1 生产契约与最小实现：** [受管会话生产契约 v1.2](managed-session-contract.md)（契约已合入，Guard 侧最小实现见 PR #19，已按独立审查修正待用户复审；P5/P6 未完成）。PR #17 的 scoped-root 实验是可行性证据，不是生产实现。
 
-**后续审查 · [Issue #16](https://github.com/ArmourPiercer1/dsh-session-guard/issues/16)**　[单预设与 Agent 工具注册表的对照实验](../../tests/p5/scoped-root/README.md)验证了另一种装配方式。建议继续做固定协作操作与真实 Team 的最小集成。下文的阻塞结论仍适用于任意第二 provider 和通用 adopt。P5 产品验收与 P6 发布仍待完成。
+**后续审查 · [Issue #16](https://github.com/ArmourPiercer1/dsh-session-guard/issues/16)**　[单预设与 Agent 工具注册表的对照实验](../../tests/p5/scoped-root/README.md)验证了另一种装配方式；PR #18 已将其固定为 v1.2 契约，PR #19 已实现 Guard 侧最小切片。下文的阻塞结论只适用于任意第二 provider 和通用 adopt，不再是 scoped-root 路线的阻塞。P5.2 的真实 Team 集成、P5 产品验收与 P6 发布仍待完成。
 
 状态：**P5/P6 未完成**。本文记录 2026-12-30 的架构调研、当前已落地的 Guard 协议增量，以及受管模式仍需解决的公开契约缺口。完整只读调研见忽略目录 `.artifacts/research/p5-architecture.md`；Team 应用真实要求见 `docs/plan.md` P5。
 
@@ -16,6 +16,14 @@
 - `leaseTtlMs` 有界 TTL（1s–24h）：到期判定是**读取/执行路径上的惰性检查**（`expiresAt <= now` 即视为 expired），定时器只作后台退休；过期后清空工具、拒绝调用、不能 renew，并异步请求 Guard 释放激活（retire 失败也不会恢复工具；过期租约必须先 `release`/`close`，否则 `establish` 返回 CONFLICT，然后新建租约/重新 re-arm）。消费者可用 `renew` 在未过期时续期；`release` 与 `close` 当前语义相同，都会 retire Guard 执行绑定并置 closed（顺序重复调用幂等；并发 close/release 时第二个返回 CONFLICT），不影响 P2 的用户策略信任；`status/list` 查询租约。`list` 必填调用方 `consumer`，只返回该消费者的租约；P2 的 leaseId 仍是能力凭证，服务不做调用者认证。
 - **明确拒绝**（fail closed，不静默降级）：`limits` 路径/效果上限和 `approval: {kind:'consumer'}` 在当前协议切片返回 `UNAVAILABLE`；`visibility` 仍是 `deny-only`，`reserve` 不隐藏已激活会话的工具。协议类型保留 `pending/decide/subscribe` 可选形状，但服务尚未实现，features 不声称支持。
 - `tests/p5/service-contract.test.mjs` 覆盖 P2 兼容、reservation/ttl/status/list/release、非法 subject/TTL、未支持 limits/consumer approval、到期拒绝对话与重建顺序、H1 定时器未跑时的惰性过期、M1 close 竞态；`npm run p5:unit`（6 项）。真实宿主 P5 契约、Team 集成测试尚未加入。
+
+## P5.2 真实 Team 接入（待实现）
+
+- Team 必须在成员 Agent 的 `setup` 阶段（新建与 resume）、安装工具与发布前调用 `bindManagedSession`；Guard 使用 `agent.ctx` 安装 Agent 级 root，Setup 不向 Guard 传 scope。受管 preset 固定为 `dsh-guard-managed-v040`，并在 Team 自己的成员绑定记录中持久化 instance/team/member/role/generation。Guard 默认只发布绑定允许的协作工具；资源工具仍须 Guard 的人工 trust 与资源 lease。
+- Team 需要把协作操作交给 Guard 注册（固定定义对象身份），Guard 独占资源执行；Team 不再提供第二套资源工具/执行面。Team 的 setup 必须先完成绑定，再 mount，失联/卸载要释放绑定；跨重启需要重新验证并恢复绑定，不能自动回退。
+- 测试只能用固定 Guard 构建物/版本化服务，不导入 Guard 源码；Guard 测试只用测试 Team 服务，不导入 Team 源码/DB。P5.1 的真实 Team 测试服务已在此约束下通过。
+- Team 侧的改动与 Guard 证据应分开提交 PR，并在验收时对照旧版 Team ask/wait/tool visibility 行为。
+- 仍缺：Team 代码迁移与持久成员绑定、Team 强制 TTL/心跳、重启与双加载顺序、in-flight 取消、managed preset 用户可见性、资源上限/审批目标传递。Team 插件卸载必须调用 `releaseCollaborationSet`；binding/资源 lease 丢失后资源重新开放必须走 Guard 人工 preview/commit，不能由 Team 自动恢复。
 
 ## CORE_SEAM_BLOCKER：Team 受管成员与 Guard 执行的所有权
 

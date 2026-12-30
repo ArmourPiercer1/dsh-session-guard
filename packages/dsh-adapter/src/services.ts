@@ -8,6 +8,12 @@ export type HostScope = {
   effect: (start: () => () => void) => unknown
   on(event:string, callback:(...args:unknown[])=>unknown):unknown
   plugin?: (module: unknown, config?: unknown) => unknown
+  tools?: {
+    register(tool: object): () => void
+    get(name: string, scope?: object): unknown
+    getAll(scope?: object): readonly { name?: unknown }[]
+    setRoot?(registry: unknown): () => void
+  }
 }
 export type Agent = Readonly<{
   id:string; ctx:HostScope
@@ -76,6 +82,7 @@ export type Host = {
   tools:{
     get(name:string, owner?:object):unknown
     getAll(owner?:object):readonly {name:string}[]
+    setRoot?(registry: unknown): () => void
     guard(check:(exec:Execution)=>string|undefined):()=>void
   }
   on(event:'tools/execute', handler:(exec:Execution,next:()=>Promise<unknown>)=>Promise<unknown>):()=>void
@@ -99,6 +106,8 @@ export type Registration = Readonly<{
   retire(agent:Agent):Promise<void>
   ready?(agent:Agent):Promise<void>
   owns(agent:Agent):boolean
+  resources?(agent:Agent): readonly string[]
+  prepareManaged?(scope: HostScope, agent: Agent): void
   dispose():Promise<void>
 }>
 

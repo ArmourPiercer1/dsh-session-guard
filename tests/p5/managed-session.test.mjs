@@ -1,0 +1,288 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createGuardSessionService } from '../../packages/session-guard/src/service.ts'
+import { createManagedResolverHost, createManagedRoot, MANAGED_PRESET_ID, COLLABORATION_PROTOCOL, COLLABORATION_VERSION } from '../../packages/dsh-adapter/src/managed.ts'
+
+const SESSION = 'session-p5-managed'
+
+function tool(name) {
+  return Object.freeze({
+    name,
+    description: `test ${name}`,
+    parameters: { type: 'object', properties: {}, required: [] },
+    output: { schema: { type: 'string' }, render: (_input, value) => [{ type: 'text', text: String(value) }] },
+    execute: async () => name,
+  })
+}
+
+function environment(options = {}) {
+  const agent = {
+    id: SESSION,
+    session: { id: SESSION, header: { agentPreset: MANAGED_PRESET_ID, cwd: '/managed' } },
+    ctx: null,
+  }
+  const nativeDefinitions = new Map([['read', tool('read')]])
+  const teamRegistrations = new Map()
+  const source = {
+    get: name => teamRegistrations.get(name) ?? nativeDefinitions.get(name),
+    getAll: () => [...teamRegistrations.values(), ...nativeDefinitions.values()],
+  }
+  const state = { now: 0, wall: 1_000, roots: [], mounted: [], prepared: 0, retired: 0, ceiling: undefined, timers: [] }
+  const tools = {
+    register(value) {
+      const name = value.name
+      if (teamRegistrations.has(name) || nativeDefinitions.has(name)) throw new Error(`duplicate tool ${name}`)
+      teamRegistrations.set(name, value)
+      return () => { if (teamRegistrations.get(name) === value) teamRegistrations.delete(name) }
+    },
+    get: (name, viewer) => source.get(name, viewer),
+    getAll: viewer => source.getAll(viewer),
+    setRoot(root) {
+      state.roots.push(root)
+      const release = root.include(source)
+      return () => { if (typeof release === 'function') release() }
+    },
+  }
+  agent.ctx = { tools }
+  const host = {
+    agents: new Map([[SESSION, agent]]),
+    agentPresets: {
+      composedPreset: () => options.composed ?? undefined,
+      presetForSession: () => options.selected ?? undefined,
+      mount: options.mount ?? (async (_scope, id) => { state.mounted.push(id) }),
+    },
+    tools: { guard(callback) { state.ceiling = callback; return () => {} } },
+  }
+  const activation = {
+    inspect: () => ({ trusted: true, revision: 1 }),
+    retire: async () => { state.retired += 1 },
+    tools: () => ['read'],
+    prepareManaged(scope, target) {
+      state.prepared += 1
+      if (!state.root) throw new Error('no managed root prepared')
+      if (state.roots.length === 0) scope.tools.setRoot(state.root)
+    },
+  }
+  const resolver = createManagedResolverHost()
+  const clock = options.fakeClock ? { now: () => state.now, wall: () => state.wall } : undefined
+  const created = createGuardSessionService(host, activation, {
+    ...(clock === undefined ? {} : { clock }),
+    ...(options.fakeClock ? {
+      schedule: (callback, delay) => {
+        const timer = { callback, due: state.now + delay, canceled: false }
+        state.timers.push(timer)
+        return { cancel: () => { timer.canceled = true } }
+      },
+    } : {}),
+  })
+  resolver.attach(created.managed)
+  state.root = createManagedRoot(resolver, () => nativeDefinitions, SESSION)
+  return { agent, host, activation, service: created.service, dispose: created.dispose, resolver, source, teamRegistrations, nativeDefinitions, state }
+}
+
+function register(service) {
+  return service.registerCollaborationSet({
+    version: COLLABORATION_VERSION,
+    protocol: COLLABORATION_PROTOCOL,
+    tools: [
+      { name: 'team_status', definition: tool('team_status'), effect: 'collaboration' },
+      { name: 'team_report', definition: tool('team_report'), effect: 'collaboration' },
+    ],
+  })
+}
+
+test('managed session default-closed root exposes only allowed collaboration and leased resources', async () => {
+  const h = environment()
+  try {
+    const reg = await register(h.service)
+    assert.equal(reg.ok, true)
+    const root = h.state.root
+    assert.deepEqual(root.getAll(h.agent), [])
+    const bind = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 1, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a', role: 'leader',
+      allowedTools: ['team_status'],
+    })
+    assert.equal(bind.ok, true)
+    assert.equal(h.state.prepared, 1)
+    assert.deepEqual(h.state.mounted, [MANAGED_PRESET_ID])
+    assert.deepEqual(root.getAll(h.agent).map(item => item.name).sort(), ['team_status'])
+    assert.equal(root.get('team_status', h.agent), h.teamRegistrations.get('team_status'))
+    assert.equal(root.get('read', h.agent), undefined)
+    assert.equal(root.get('team_report', h.agent), undefined)
+    assert.equal(h.state.ceiling({ agent: h.agent, name: 'team_status', definition: h.teamRegistrations.get('team_status') }), undefined)
+    const lease = await h.service.establish({ sessionId: SESSION, consumer: 'resource', tools: ['read'] })
+    assert.equal(lease.ok, true)
+    assert.deepEqual(root.getAll(h.agent).map(item => item.name).sort(), ['read', 'team_status'])
+    const revoke = await h.service.revoke({ leaseId: lease.value.leaseId })
+    assert.equal(revoke.ok, true)
+    assert.equal(h.state.ceiling({ agent: h.agent, name: 'read', definition: h.nativeDefinitions.get('read') }), 'managed tool is not currently published')
+    assert.equal(h.state.ceiling({ agent: h.agent, name: 'team_status', definition: h.teamRegistrations.get('team_status') }), undefined)
+    assert.deepEqual(root.getAll(h.agent).map(item => item.name).sort(), ['team_status'])
+    const release = await h.service.releaseManagedSession({ bindingId: bind.value.bindingId })
+    assert.equal(release.ok, true)
+    assert.deepEqual(root.getAll(h.agent), [])
+    assert.equal(h.teamRegistrations.size, 0)
+  } finally { h.dispose() }
+})
+
+test('managed update/generation/duplicate and TTL transitions stay closed', async () => {
+  const h = environment({ fakeClock: true })
+  try {
+    const reg = await register(h.service)
+    assert.equal(reg.ok, true)
+    const first = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 1, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a', role: 'member',
+      allowedTools: ['team_status'], ttlMs: 1_000,
+    })
+    assert.equal(first.ok, true)
+    const duplicate = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 2, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a', role: 'member', allowedTools: [],
+    })
+    assert.equal(duplicate.ok, false)
+    assert.equal(duplicate.error.code, 'CONFLICT')
+    const updated = await h.service.updateManagedSession({
+      bindingId: first.value.bindingId, expectedRevision: 1, allowedTools: ['team_status', 'team_report'], role: 'leader',
+    })
+    assert.equal(updated.ok, true)
+    assert.equal(updated.value.revision, 2)
+    assert.deepEqual([...h.teamRegistrations.keys()].sort(), ['team_report', 'team_status'])
+    const narrowed = await h.service.updateManagedSession({
+      bindingId: first.value.bindingId, expectedRevision: 2, allowedTools: ['team_report'],
+    })
+    assert.equal(narrowed.ok, true)
+    assert.deepEqual([...h.teamRegistrations.keys()], ['team_report'])
+    const badGeneration = await h.service.updateManagedSession({ bindingId: first.value.bindingId, expectedRevision: 3, generation: 0 })
+    assert.equal(badGeneration.ok, false)
+    assert.equal(badGeneration.error.code, 'GENERATION_CONFLICT')
+    h.state.now = 1_100
+    const expired = await h.service.statusManagedSession({ bindingId: first.value.bindingId })
+    assert.equal(expired.ok, true)
+    assert.equal(expired.value.state, 'expired')
+    assert.equal(h.teamRegistrations.size, 0)
+    assert.equal(h.state.retired, 1)
+    const renew = await h.service.renewManagedSession({ bindingId: first.value.bindingId })
+    assert.equal(renew.ok, false)
+    assert.equal(renew.error.code, 'EXPIRED')
+    const sameGeneration = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 1, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a', role: 'member', allowedTools: [],
+    })
+    assert.equal(sameGeneration.ok, false)
+    assert.equal(sameGeneration.error.code, 'GENERATION_CONFLICT')
+    const rebound = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 2, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a', role: 'member', allowedTools: [],
+    })
+    assert.equal(rebound.ok, true)
+  } finally { h.dispose() }
+})
+
+test('managed inputs reject wrong preset, wrong session, non-set tools, unknown collaboration', async () => {
+  const h = environment()
+  try {
+    assert.equal((await h.service.bindManagedSession({
+      version: 1, setId: 'missing', agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 1, instanceId: 'instance-a', teamId: 't', memberId: 'm', role: 'r', allowedTools: [],
+    })).ok, false)
+    const reg = await register(h.service)
+    assert.equal(reg.ok, true)
+    const wrongPreset = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: 'dsh-guard-v040',
+      sessionId: SESSION, generation: 1, instanceId: 'instance-a', teamId: 't', memberId: 'm', role: 'r', allowedTools: [],
+    })
+    assert.equal(wrongPreset.ok, false)
+    const wrongTool = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 1, instanceId: 'instance-a', teamId: 't', memberId: 'm', role: 'r', allowedTools: ['read'],
+    })
+    assert.equal(wrongTool.ok, false)
+    const wrongSession = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: 'other', generation: 1, instanceId: 'instance-a', teamId: 't', memberId: 'm', role: 'r', allowedTools: [],
+    })
+    assert.equal(wrongSession.ok, false)
+  } finally { h.dispose() }
+})
+
+
+test('managed resource leases require an active Team binding and collaboration set release is reload-safe', async () => {
+  const h = environment()
+  try {
+    const before = await h.service.establish({ sessionId: SESSION, consumer: 'resource', tools: ['read'] })
+    assert.equal(before.ok, false)
+    assert.equal(before.error.code, 'BINDING_NOT_FOUND')
+    const reg = await register(h.service)
+    assert.equal(reg.ok, true)
+    const bound = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 1, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a',
+      role: 'member', allowedTools: ['team_status'],
+    })
+    assert.equal(bound.ok, true)
+    const released = await h.service.releaseCollaborationSet({ setId: reg.value.setId })
+    assert.equal(released.ok, true)
+    assert.deepEqual(released.value.releasedBindings, [bound.value.bindingId])
+    assert.deepEqual(h.state.root.getAll(h.agent), [])
+    const status = await h.service.statusManagedSession({ bindingId: bound.value.bindingId })
+    assert.equal(status.ok, true)
+    assert.equal(status.value.state, 'released')
+    const reregistered = await register(h.service)
+    assert.equal(reregistered.ok, true)
+    assert.notEqual(reregistered.value.setId, reg.value.setId)
+  } finally { h.dispose() }
+})
+
+test('managed binding TTL uses monotonic time and preserves the real wall deadline', async () => {
+  const h = environment({ fakeClock: true })
+  try {
+    const reg = await register(h.service)
+    assert.equal(reg.ok, true)
+    const bound = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 1, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a',
+      role: 'member', allowedTools: ['team_status'], ttlMs: 1_000,
+    })
+    assert.equal(bound.ok, true)
+    assert.equal(bound.value.expiresAt, 2_000)
+    // A wall-clock jump does not extend the monotonic deadline or rewrite the
+    // displayed wall expiry, and an early timer callback does not expire it.
+    h.state.wall = 100_000
+    h.state.now = 500
+    for (const timer of h.state.timers.slice()) if (!timer.canceled) timer.callback()
+    const early = await h.service.statusManagedSession({ bindingId: bound.value.bindingId })
+    assert.equal(early.ok, true)
+    assert.equal(early.value.state, 'active')
+    assert.equal(early.value.expiresAt, 2_000)
+    // A wall-clock rollback cannot revive the binding once monotonic time passed.
+    h.state.wall = -100_000
+    h.state.now = 1_100
+    const expired = await h.service.statusManagedSession({ bindingId: bound.value.bindingId })
+    assert.equal(expired.ok, true)
+    assert.equal(expired.value.state, 'expired')
+  } finally { h.dispose() }
+})
+
+
+test('concurrent managed binds after the mount await cannot leave two active bindings', async () => {
+  let releaseMount
+  const mountGate = new Promise(resolve => { releaseMount = resolve })
+  const h = environment({ mount: async () => { await mountGate } })
+  try {
+    const reg = await register(h.service)
+    assert.equal(reg.ok, true)
+    const base = {
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 1, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a', role: 'member',
+    }
+    const first = h.service.bindManagedSession({ ...base, allowedTools: ['team_status'] })
+    const second = h.service.bindManagedSession({ ...base, allowedTools: ['team_report'] })
+    releaseMount()
+    const results = await Promise.all([first, second])
+    assert.equal(results.filter(result => result.ok).length, 1)
+    assert.equal(results.filter(result => !result.ok && result.error.code === 'CONFLICT').length, 1)
+    assert.deepEqual([...h.teamRegistrations.keys()], results[0].ok ? ['team_status'] : ['team_report'])
+  } finally { h.dispose() }
+})

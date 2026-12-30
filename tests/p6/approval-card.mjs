@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // P6 real-host approval-card test: real Web host, real Firefox approval cards,
 // real host approval waterfall; only the LLM and the tool bodies are scripted.
-import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'

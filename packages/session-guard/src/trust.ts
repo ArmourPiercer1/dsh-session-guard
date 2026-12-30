@@ -71,7 +71,7 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
     let next: Fresh
     try { next = fresh() } catch (error) { if (active !== undefined) return suspend(error); throw error }
     if (next.config.fallback !== undefined) {
-      if (configured) {
+      if (configured || store.stored(next.config.rootId)) {
         if (active !== undefined) stopActive()
         pending = undefined
         throw new Error('policy configuration changed after a confirmed policy; choose a policy file or restore the configuration')
@@ -342,6 +342,29 @@ function dbInspectState(home: string, key: DbKey): DbState {
     if (dbDatabaseStamp(path) !== before) dbFail('trust store changed while inspected')
   }
 }
+function dbStoredState(home: string, userId: string, rootId: string): boolean {
+  dbHome(home)
+  const guardDir = dbGuardDirectory(home)
+  if (guardDir === undefined) return false
+  const path = dbJoin(guardDir, dbFileName)
+  dbRejectSidecars(path)
+  const before = dbDatabaseStamp(path)
+  if (before === undefined) return false
+  let database: DbDatabase | undefined
+  try {
+    database = new DbDatabase(path, { readOnly: true })
+    database.exec('PRAGMA busy_timeout = 5000')
+    dbValidateDatabase(database)
+    const record = dbReadRecord(database, {
+      userId: dbText(userId), rootId: dbText(rootId), sourceId: 'stored', contentDigest: 'stored', effectiveDigest: 'stored',
+    })
+    return record !== undefined
+  } finally {
+    if (database !== undefined) database.close()
+    if (dbDatabaseStamp(path) !== before) dbFail('trust store changed while inspected')
+  }
+}
+
 function dbApproveState(home: string, key: DbKey, expected: number): number {
   const preview = dbInspectState(home, key)
   if (preview.revision !== expected) dbFail('trust store revision is stale')
@@ -392,6 +415,7 @@ function dbApproveState(home: string, key: DbKey, expected: number): number {
 
 function createTrustStore(homeInput: string, userId: string): Readonly<{
   inspect(config: GuardConfig, digest: string): Readonly<{ revision: number; trusted: boolean }>
+  stored(rootId: string): boolean
   approve(config: GuardConfig, digest: string, expected: number): number
   close(): void
 }> {
@@ -414,6 +438,12 @@ function createTrustStore(homeInput: string, userId: string): Readonly<{
         assertOpen()
         const state = dbInspectState(home, makeKey(config, digest))
         return Object.freeze({ revision: state.revision, trusted: state.trusted })
+      } catch (error) { return dbSanitize(error) }
+    },
+    stored(rootId: string): boolean {
+      try {
+        assertOpen()
+        return dbStoredState(home, ownerId, rootId)
       } catch (error) { return dbSanitize(error) }
     },
     approve(config: GuardConfig, digest: string, expected: number): number {

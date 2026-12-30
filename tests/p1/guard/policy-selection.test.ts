@@ -4,7 +4,7 @@
 */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Capability, Context } from '@dsh-session-guard/policy'
 import {
@@ -148,4 +148,30 @@ test('a fresh activation that adopts workspace trust does not later widen read t
   writeFileSync(join(workspace, '.dsh-guard', 'strict.yaml'), policy('docs'), { mode: 0o600 })
   assert.throws(() => second.current(), /changed/)
   assert.throws(() => second.begin(), /configuration changed after a confirmed policy/)
+})
+
+test('a reloaded activation cannot auto fallback after a confirmed workspace policy', async t => {
+  const workspace = await newHome('guard-reload-workspace'), home = await newHome('guard-reload-home')
+  const context: Context = { subject: { product: 'guard', host: 'fallback-test', session: 'reload', generation: 1 }, workspace, revision: 1 }
+  const control = join(workspace, '.dsh-guard')
+  mkdirSync(control, { mode: 0o700 })
+  writeFileSync(join(control, 'policy.yaml'), policy('src'), { mode: 0o600 })
+  const first = createGuardTrust(home, () => readSelectedConfig(context, registry), () => {}, 'reload-user')
+  const challenge = first.begin(); assert.ok(challenge)
+  first.confirm(challenge, 'workspace')
+  first.close()
+
+  writeFileSync(join(control, 'strict.yaml'), policy('docs'), { mode: 0o600 })
+  const second = createGuardTrust(home, () => readSelectedConfig(context, registry), () => {}, 'reload-user')
+  t.after(() => { try { second.close() } catch {} })
+  assert.equal(readSelectedConfig(context, registry).fallback, 'multiple')
+  assert.throws(() => second.begin(), /configuration changed after a confirmed policy/)
+  assert.throws(() => second.current())
+
+  rmSync(control, { recursive: true, force: true })
+  const third = createGuardTrust(home, () => readSelectedConfig(context, registry), () => {}, 'reload-user')
+  t.after(() => { try { third.close() } catch {} })
+  assert.equal(readSelectedConfig(context, registry).fallback, 'missing')
+  assert.throws(() => third.begin(), /configuration changed after a confirmed policy/)
+  assert.throws(() => third.current())
 })

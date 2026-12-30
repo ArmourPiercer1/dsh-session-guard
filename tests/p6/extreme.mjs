@@ -91,6 +91,7 @@ try {
     return ctx.plugin({ name: mcp.name, inject: mcp.inject, apply: mcp.apply }, config)
   }
   for (let index = 0; index < 10; index += 1) fibers.push(await mountMcp(`poc${index}`))
+  assert.equal(ctx.tools.getAll().filter(tool => /^p6_extra_/.test(tool.name)).length, 100)
   assert.equal(ctx.tools.getAll().filter(tool => /^mcp__poc\d__/.test(tool.name)).length, 20)
 
   let approval = 'unavailable'
@@ -114,6 +115,8 @@ try {
   assert.equal(visible.filter(name => /^p6_extra_/.test(name)).length, 67, JSON.stringify(visible.filter(name => /^p6_extra_/.test(name))))
   assert.equal(visible.filter(name => /^mcp__poc\d__/.test(name)).length, 19)
   for (const name of ['read', 'bash', 'skill']) assert.ok(visible.includes(name), `${name} should be visible`)
+  assert.equal(visible.includes('p6_extra_002'), false, 'deny host plugin tool must not be visible')
+  assert.equal(visible.includes('mcp__poc2__echo'), false, 'deny MCP tool must not be visible')
   const skillDescription = String(ctx.tools.get('skill', agent)?.description ?? '')
   assert.match(skillDescription, /p6-skill-0/)
   assert.match(skillDescription, /p6-skill-6 \(requires human approval\)/)

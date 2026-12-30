@@ -278,7 +278,6 @@ skills:
   check('p6-card-long-text-no-execution', !logLines(markerLog).some(entry => entry.event === 'execute' && typeof entry.marker === 'string' && entry.marker.startsWith('LONG_MARK_')))
 
   // Real MCP ask card: Allow reaches the MCP server; Reject does not.
-  const mcpCallsBefore = logLines(mcpCallLog).filter(entry => entry.event === 'call').length
   await send('P6-CARD-MCP-ALLOW')
   const mcpCard = await nextCard()
   check('p6-card-mcp-card-shows-tool', /mcp__card0__echo/.test(mcpCard.text) && /external tool|外部工具/i.test(mcpCard.text), mcpCard.text)

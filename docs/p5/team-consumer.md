@@ -1,0 +1,40 @@
+# P5 Team 消费者
+
+状态：**P5/P6 未完成**。本文记录 2026-12-30 的架构调研、当前已落地的 Guard 协议增量，以及受管模式仍需解决的公开契约缺口。完整只读调研见忽略目录 `.artifacts/research/p5-architecture.md`；Team 应用真实要求见 `docs/plan.md` P5。
+
+## 已落地的第一切片：Guard sessionGuard 协议 v1.1（协议/租约生命周期）
+
+`packages/session-guard/src/service.ts` 在不改变 P2 调用与默认行为的前提下新增：
+
+- `SERVICE_PROTOCOL.minor = 1`；`capabilities` 报告 `transport: in-process`、`visibility: deny-only`、`approval: host`，新增 features `reserve/status/list/lease-ttl/renew/release`。
+- `reserve` 在首次建立租约前 pin 工具上限、TTL 和不透明 `subject`（只审计/展示，Guard 不解释成员角色）；不检查/激活会话；5 分钟未消费被清理，`establish` 必须消费 reservation。
+- `establish` 支持 `reservationId`；不传任何新字段时保持 P2 行为。`subject` 只能有界字符串；archive/team/role 不被 Guard 解释为权限。
+- `leaseTtlMs` 有界 TTL（1s–24h），到期转 `expired`、清空工具、拒绝调用，并请求 Guard 释放激活；消费者用 `renew` 续期；`release` 幂等释放协商租约，不影响 P2 的用户策略信任；`status/list` 查询租约。
+- **明确拒绝**（fail closed，不静默降级）：`limits` 路径/效果上限和 `approval: {kind:'consumer'}` 在当前协议切片返回 `UNAVAILABLE`；`visibility` 仍是 `deny-only`，`reserve` 不隐藏已激活会话的工具。协议类型保留 `pending/decide/subscribe` 可选形状，但服务尚未实现，features 不声称支持。
+- `tests/p5/service-contract.test.mjs` 覆盖 P2 兼容、reservation/ttl/status/list/release、非法 subject/TTL、未支持 limits/consumer approval、到期拒绝对话与重建顺序；`npm run p5:unit`。真实宿主与 Team 集成测试尚未加入。
+
+## CORE_SEAM_BLOCKER：Team 受管成员与 Guard 执行的所有权
+
+调研已确认一个**当前公开宿主契约的阻塞**，不能用 Guard/Team 内部补丁绕过而不做安全评审：
+
+1. DSH 的 AgentPreset 每个会话只组合一个 preset；`AgentPresetRegistry` 以单一 `composedPreset` 标识。
+2. Guard 的 `establish` 只接受 Guard preset 的受管会话（`GuardHostActivation.inspect` 与 `presetMatches`），`Guard` 的 reader/工具只挂在 Guard preset。
+3. Team 成员会话是 `dsh-team-v040`，Team 自己的 reader 管理 Team 工具与其资源工具；Team 的既有 coinstall 测试直接断言：
+   - `guardActivation.owns(memberAgent)` 为 false；
+   - `guardActivation.begin(memberAgent.session.id)` 抛 `/guard preset/`；
+   - Guard agent 上没有 `team_status` 等 Team 工具，而 Team member agent 上的资源工具由 Team reader 提供。
+   证据位置：Team 仓 `tests/v040/packaging/coinstall.test.mjs:306-309,318-351`。最小复现就是该测试的 coinstall member 场景（Team 源码与 Guard 构建物都已真实安装）。
+4. 因而“Team preset 的成员 + Guard 作为资源执行所有者”在现有公开 preset 组合下无法同时存在。可考虑的方向：
+   - **A（需安全评审）**：Team preset 保留 Team 工具，增加 Guard 的 adopt/provider 契约，让 Guard 在 Team 会话中接管资源工具；Team 需拆分 tools-only provider，Guard 需证明 adopt 身份不可伪造且仍是唯一执行接入者。
+   - **B**：Guard preset + Team tools-only provider；需要改变 Team 成员预设与成员身份/工具装配。
+   - **C**：宿主新增多 provider preset 组合公开 API；当前公开契约不支持，属于 `CORE_SEAM_BLOCKER`，需要宿主变更。
+   在 A/B 方案完成独立安全评审或 C 的宿主 API 进入前，不能在当前 P5 中合并受管 Team 成员功能，也不能宣称“成员资格/审批目标传递/工具可见性”已实现。
+
+## 仍需完成（不属于本协议切片）
+
+- Guard：`limits` 与策略 hard 源交集、首次 pin 前工具可见性、consumer 审批队列/决定与 pending/decide/subscribe、真实宿主负例、消费者失联/审批持久化策略。
+- Team：原生模式保持不变；受管模式的 preset/provider 组合方案、成员资格与 reviewer 判定迁入 Guard 消费路径、审批目标传递、等待唤醒的 Guard pending 源、失联封闭与恢复、旧 ask/wait/tool visibility 回归。
+- 失联只能通过 `release`/TTL 缓解；精确检测、远程认证和跨重启审批/租约恢复不在当前切片。
+- P5 的 PR 必须分别到 Guard 与 Team 仓，且不得由 Guard 导入 Team 源码或 Team DB。Team 测试仅以固定 Guard 构建 tarball 为输入。
+
+P4b 已合入但 P4 仍有 NH3/H5 等产品残余，不能据本文宣称 P4 或 P5/P6 完成。

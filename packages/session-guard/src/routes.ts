@@ -1,8 +1,8 @@
 import type { Registration } from '@dsh-session-guard/dsh-adapter'
 import { randomBytes } from 'node:crypto'
 import type { OfficerHub } from './officer-hub.ts'
-import type { Challenge, TrustScope } from './trust.ts'
-import { PolicyConflict, readPolicyDocument, writePolicyDocument, type PolicyVersion } from './config.ts'
+import type { Challenge, GuardTrustDetails, TrustMode, TrustScope } from './trust.ts'
+import { MAX_POLICY_BYTES, PolicyConflict, readPolicyDocument, writePolicyDocument, writePolicySelection, type PolicyVersion } from './config.ts'
 import { PreviewAvailabilityError } from './preview.ts'
 
 export type ReviewPort = Pick<Registration, 'id' | 'owns' | 'ready'> & Readonly<{
@@ -11,7 +11,7 @@ export type ReviewPort = Pick<Registration, 'id' | 'owns' | 'ready'> & Readonly<
   accept(sessionId: string, challenge: Challenge, scope: TrustScope): void
   cancel(sessionId: string): void
   reload(sessionId: string): Challenge | undefined
-  details(sessionId: string): Readonly<{ trustRevision: number; preview: string; digest: string; scope: TrustScope }>
+  details(sessionId: string): GuardTrustDetails
   validatePolicy(sessionId: string, content: string): Readonly<{ preview: string; previewDigest: string; configDigest: string; revision: number }>
   invalidateWorkspace(sessionId: string): void
 }>
@@ -38,7 +38,7 @@ type GuardRouteAction = 'enable' | 'reload'
 type GuardRouteObservation = 'paused' | 'needs-review' | 'changed'
 type GuardRouteState = 'hidden' | 'trusted' | GuardRouteObservation
 type GuardRouteStatus = Readonly<{ state: GuardRouteState; reason?: string }>
-type GuardRouteKind = 'status' | 'preview' | 'details' | 'commit' | 'candidate' | 'policy' | 'policy-save' | 'officer-state' | 'officer-start' | 'officer-takeover' | 'officer-cancel'
+type GuardRouteKind = 'status' | 'preview' | 'details' | 'commit' | 'candidate' | 'policy' | 'policy-save' | 'select-policy' | 'officer-state' | 'officer-start' | 'officer-takeover' | 'officer-cancel'
 type GuardRouteBinding = Readonly<{ agent: GuardRouteAgent; root: string }>
 type GuardRoutePending = Readonly<{ peer: GuardRoutePeer; page: symbol; agent: GuardRouteAgent; root: string; challenge: GuardRouteChallenge; action: GuardRouteAction }>
 type GuardRoutePolicyPending = Readonly<{ peer: GuardRoutePeer; page: symbol; agent: GuardRouteAgent; root: string; token: string; expected: PolicyVersion; content: string; digest: string; expires: number }>
@@ -295,7 +295,7 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort, 
         if (!live) { forget(id); return send(res, 403, { id, outcome: 'unavailable' }) }
         try {
           const details = activation.details(id)
-          return send(res, 200, { id, outcome: 'details', trustRevision: details.trustRevision, preview: details.preview, digest: details.digest, scope: details.scope })
+          return send(res, 200, { id, outcome: 'details', trustRevision: details.trustRevision, preview: details.preview, digest: details.digest, scope: details.scope, policyFiles: details.policyFiles, ...(details.policyFile === undefined ? {} : { policyFile: details.policyFile }), ...(details.fallback === undefined ? {} : { fallback: details.fallback }) })
         } catch (error) { return send(res, 200, { id, outcome: 'unavailable', reason: message(error) }) }
       })
       route('/dsh-session-guard/policy', 'policy', false, (_form, id, _peer, res) => {
@@ -304,6 +304,9 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort, 
         try {
           const document = readPolicyDocument(live.root)
           return send(res, 200, { id, outcome: 'policy', exists: document.exists, workspace: live.root, affectedSessions: affectedSessions(live.root),
+            ...(document.file === undefined ? {} : { file: document.file }),
+            ...(document.files === undefined ? {} : { files: document.files }),
+            ...(document.fallback === undefined ? {} : { fallback: document.fallback }),
             ...(document.exists ? { content: document.content, digest: document.digest } : {}) })
         } catch (error) { return send(res, 200, { id, outcome: 'unavailable', reason: message(error) }) }
       })
@@ -327,7 +330,7 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort, 
           if (error instanceof PreviewAvailabilityError) return send(res, 200, { id, outcome: 'unavailable', reason: message(error) })
           return send(res, 200, { id, outcome: 'invalid', reason: message(error) })
         }
-      }, { keys: 'id,content,expectedDigest', maxBytes: 16_384 })
+      }, { keys: 'id,content,expectedDigest', maxBytes: MAX_POLICY_BYTES + 16_384 })
       route('/dsh-session-guard/policy-save', 'policy-save', true, (form, id, peer, res) => {
         const live = binding(id)
         if (!live) { forget(id); return send(res, 403, { id, outcome: 'unavailable' }) }
@@ -401,6 +404,16 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort, 
         const cancelled = officerHub.cancel(id, reviewId)
         return send(res, 200, { id, outcome: 'cancelled', cancelled })
       }, { keys: 'id,reviewId', maxBytes: 1024 })
+      route('/dsh-session-guard/select-policy', 'select-policy', false, (form, id, peer, res) => {
+        const live = binding(id)
+        if (!live) { forget(id); return send(res, 403, { outcome: 'invalid' }) }
+        const file = form.get('file')
+        if (!file) return send(res, 200, { id, outcome: 'invalid' })
+        try { writePolicySelection(live.root, file) } catch (error) {
+          return send(res, 200, { id, outcome: 'unavailable', reason: message(error) })
+        }
+        return send(res, 200, { id, outcome: 'selected', file })
+      }, { keys: 'id,file', maxBytes: 1024 })
       route('/dsh-session-guard/commit', 'commit', true, (form, id, peer, res) => {
         const live = binding(id)
         if (!live) { forget(id); return send(res, 403, { outcome: 'invalid' }) }

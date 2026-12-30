@@ -3,10 +3,16 @@ import { openSync, closeSync, constants, lstatSync as dbLstatSync, mkdirSync as 
 import type { BigIntStats as DbBigIntStats } from 'node:fs'
 import { isAbsolute as dbIsAbsolute, join as dbJoin, resolve as dbResolve } from 'node:path'
 import { randomBytes } from "node:crypto"
-import type { GuardConfig } from "./config.ts"
+import type { GuardConfig, PolicyFallbackReason } from "./config.ts"
 import { previewConfig, type SandboxAvailability } from "./preview.ts"
 
 export type TrustScope = 'session' | 'workspace'
+export type TrustMode = TrustScope | 'readonly'
+
+export type GuardTrustDetails = Readonly<{
+  trustRevision: number; preview: string; digest: string; scope: TrustMode
+  policyFile?: string; policyFiles: readonly string[]; fallback?: PolicyFallbackReason
+}>
 
 export type Challenge = Readonly<{
   token: string
@@ -21,13 +27,13 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
   cancel(): void
   cancelPending(): void
   current(): GuardConfig
-  details(): Readonly<{ trustRevision: number; preview: string; digest: string; scope: TrustScope }>
+  details(): GuardTrustDetails
   bind<Args extends unknown[], Result>(call: (...args: Args) => Result): (...args: Args) => Result
   close(): void
 }> {
   type Binding = Readonly<{ user: string; workspace: string; rootId: string; sourceId: string; source: string; host: string; session: string; generation: number; revision: number; configDigest: string; previewDigest: string }>
   type Pending = Readonly<{ challenge: Challenge; binding: Binding; revision: number; keepSession: boolean }>
-  type Active = Readonly<{ config: GuardConfig; binding: Binding; revision: number; scope: TrustScope }>
+  type Active = Readonly<{ config: GuardConfig; binding: Binding; revision: number; scope: TrustMode }>
   type Fresh = Readonly<{ config: GuardConfig; preview: Readonly<{ text: string; digest: string }>; binding: Binding }>
   type Inspected = Readonly<{ revision: number; trusted: boolean }>
   const store = createTrustStore(home, userId)
@@ -63,6 +69,12 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
     pending = undefined
     let next: Fresh
     try { next = fresh() } catch (error) { if (active !== undefined) return suspend(error); throw error }
+    if (next.config.fallback !== undefined) {
+      if (active?.scope === 'readonly' && same(active.binding, next.binding)) return undefined
+      if (active !== undefined) stopActive()
+      active = Object.freeze({ config: next.config, binding: next.binding, revision: 1, scope: 'readonly' })
+      return undefined
+    }
     let state: Inspected
     try { state = store.inspect(next.config, next.binding.previewDigest) } catch (error) { if (active !== undefined) return suspend(error); throw error }
     // A live session-scoped trust is preserved while a review challenge is
@@ -119,8 +131,13 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
     let next: Fresh
     try { next = fresh() } catch (error) { return suspend(error) }
     if (!same(running.binding, next.binding)) return suspend(new Error("guard session identity or configuration changed; reload required"))
-    // Session scope is deliberately in-memory only. It is not invalidated by
-    // unrelated workspace trust revisions, and it never creates a trust row.
+    // Read-only fallback is automatic and never touches the workspace trust
+    // store. Session scope is deliberately in-memory only. Neither is
+    // invalidated by unrelated workspace trust revisions.
+    if (running.scope === 'readonly') {
+      if (next.config.fallback === undefined) return suspend(new Error("guard policy configuration appeared; reload required"))
+      return running.config
+    }
     if (running.scope === 'session') return running.config
     let state: Inspected
     try { state = store.inspect(next.config, next.binding.previewDigest) } catch (error) { return suspend(error) }
@@ -128,12 +145,17 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
     if (state.revision !== running.revision) return suspend(new Error("guard trust revision changed; reload required"))
     return running.config
   }
-  const detailsNow = (): Readonly<{ trustRevision: number; preview: string; digest: string; scope: TrustScope }> => {
+  const detailsNow = (): GuardTrustDetails => {
     currentNow()
     const running = active
     if (running === undefined) throw new Error('guard session is not active; begin an explicit reload')
     const preview = previewConfig(running.config, sandbox?.())
-    return Object.freeze({ trustRevision: running.revision, preview: preview.text, digest: running.binding.previewDigest, scope: running.scope })
+    return Object.freeze({
+      trustRevision: running.revision, preview: preview.text, digest: running.binding.previewDigest, scope: running.scope,
+      policyFiles: running.config.policyFiles,
+      ...(running.config.policyFile === undefined ? {} : { policyFile: running.config.policyFile }),
+      ...(running.config.fallback === undefined ? {} : { fallback: running.config.fallback }),
+    })
   }
   const closeNow = (): void => {
     if (closed) return

@@ -22,6 +22,13 @@ P4 目标：在 C 与 P2 已验收的基础上接入右侧「会话权限控制�
 
 F4/F6 补测（2026-12-30）：`tests/p4/routes.test.mjs` 已覆盖 fake-host 路由的缺人类 peer、无 deviceHub、错误 origin/site、GET、多余/缺少字段、trusted 状态下 details 不可用不泄露 preview/digest、details 不改变 pending 且 commit 仍须原 peer/page、policy-save 隐藏 iframe navigation 和精确表单键。真实浏览器中的 200-unavailable UI 轮询呈现仍待补测。
 
+## 策略文件选择与只读回退（P6 启动硬化）
+
+- `.dsh-guard` 直接子级中符合安全文件名的 `.yaml`/`.yml` 是策略候选；`policy.active` 是工作区级活动文件指针。没有候选时以只读回退启动（自动生效、不写信任表，只开放 read），面板显示「仅可查看」并提示创建；多个候选且无有效选择时同样回退，并在右侧面板显示文件选择。指针由人类操作写入，选择本身不增加信任；之后仍必须 preview/commit。
+- 选择文件后，当前激活失去旧配置，下一次状态轮询显示待确认；不会自动信任，也不会在轮询中清掉用户刚打开的预览。已选择文件、来源或身份变化会触发同样的重新确认。`readPolicyDocument`/`writePolicyDocument` 跟随活动文件；多文件未选择时拒绝无目标的保存。
+- 面板显示当前仅可查看的原因、文件选择器及选择结果；缺少配置文件时保留创建入口。真实 Firefox P1 回归验证缺失目录回退、只读工具集为 `read` 且实际可读、多个文件回退、明确选择 `strict.yaml` 后确认；`p1:unit` 覆盖候选发现、指针、无效选择、回退自动信任不落盘与 100 路径/12 层目录策略。
+- 边界：回退只开放 read；非法/不安全策略仍显示定位并停用工具，不是回退。活动策略是工作区级单例，当前工作区信任表仍按 `(user, root, preset)` 生效；不承诺每个会话同时使用不同工作区策略。
+
 ## 信任作用域（仅本会话 / 保存到工作区）
 
 - `createGuardTrust` 的人工确认现在必须显式选择 `session` 或 `workspace`。`session` 只存在于当前 Guard 激活的内存中，不写入 SQLite 信任表，其他会话/重启后的激活不会继承；`workspace` 才写入原有的 `(user, root, preset)` 信任行，按既有语义供本工作区其他 Guard 会话使用。

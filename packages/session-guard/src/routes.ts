@@ -41,8 +41,8 @@ type GuardRouteKind = 'status' | 'preview' | 'details' | 'commit' | 'candidate' 
 type GuardRouteBinding = Readonly<{ agent: GuardRouteAgent; root: string }>
 type GuardRoutePending = Readonly<{ peer: GuardRoutePeer; page: symbol; agent: GuardRouteAgent; root: string; challenge: GuardRouteChallenge; action: GuardRouteAction }>
 type GuardRoutePolicyPending = Readonly<{ peer: GuardRoutePeer; page: symbol; agent: GuardRouteAgent; root: string; token: string; expected: PolicyVersion; content: string; digest: string; expires: number }>
-type GuardOfficerJob = { id: string; title: string; parentSessionId: string; startedAt: number; state: 'running' | 'done' | 'error'; decision?: OfficerDecision; error?: string; finishedAt?: number }
-type GuardOfficerStateEntry = Readonly<{ id: string; title: string; parentSessionId: string; startedAt: number; state: 'running' | 'done' | 'error'; decision?: OfficerDecision; error?: string; finishedAt?: number }>
+type GuardOfficerJob = { id: string; title: string; parentSessionId: string; startedAt: number; state: 'running' | 'done' | 'error' | 'cancelled'; decision?: OfficerDecision; error?: string; finishedAt?: number }
+type GuardOfficerStateEntry = Readonly<{ id: string; title: string; parentSessionId: string; startedAt: number; state: 'running' | 'done' | 'error' | 'cancelled'; decision?: OfficerDecision; error?: string; finishedAt?: number }>
 type GuardRouteRecord = { agent: GuardRouteAgent; root: string; everTrusted: boolean; digest: string | undefined; observation: GuardRouteObservation | undefined }
 type GuardRoutePatch = { everTrusted?: boolean; digest?: string | undefined; observation?: GuardRouteObservation | undefined }
 type GuardRouteHandler = (form: URLSearchParams, id: string, peer: GuardRoutePeer, res: GuardRouteResponse) => void
@@ -378,7 +378,7 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort, 
         put(officerJobs, reviewId, job)
         void officer.review(live.agent, request).then(
           decision => { job.state = 'done'; job.decision = decision; job.finishedAt = Date.now() },
-          error => { job.state = 'error'; job.error = message(error); job.finishedAt = Date.now() },
+          error => { const text = message(error); job.state = /officer review cancelled/i.test(text) ? 'cancelled' : 'error'; job.error = text; job.finishedAt = Date.now() },
         )
         return send(res, 200, { id, outcome: 'started', reviewId })
       }, { keys: 'id,request', maxBytes: 16_384 })

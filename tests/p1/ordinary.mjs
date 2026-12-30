@@ -119,6 +119,7 @@ tools:
     contextWindow: 100000,
     rules: [
       { contains: 'P1-OFFICER-TAKEOVER', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'late officer result', evidence: [], uncertainties: [] }, delayMs: 5000 }] },
+      { contains: 'P1-OFFICER-CANCEL', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'late cancelled result', evidence: [], uncertainties: [] }, delayMs: 5000 }] },
       { contains: 'P1-OFFICER', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'P1 officer approved', evidence: [], uncertainties: [] } }] },
       { contains: 'P1-GUARD-READ', responses: [
         { tool: 'read', args: { file_path: allowedFile } },
@@ -372,6 +373,7 @@ tools:
 
   const askOfficer = page.getByRole('button', { name: /Ask Officer|交给 Officer 审查/i }).first()
   await askOfficer.waitFor({ state: 'visible', timeout: 15_000 })
+  check('p1-officer-ui-advisory', await page.getByText(/advisory Officer review|建议性 Officer 审查/i).first().isVisible(), 'Officer section states the advisory-only semantics')
   await askOfficer.click()
   await page.getByLabel(/Review title|审查标题/i).first().fill('P1-OFFICER-APPROVE')
   await page.getByLabel(/Check items|检查项/i).first().fill('Check the allowed file')
@@ -388,7 +390,18 @@ tools:
   await page.getByRole('button', { name: /Reject|拒绝/i }).first().click()
   await page.getByText(/Rejected|已拒绝/i).first().waitFor({ state: 'visible', timeout: 12_000 })
   const takeoverCard = page.getByText('P1-OFFICER-TAKEOVER', { exact: true }).first()
-  check('p1-officer-ui-takeover', await takeoverCard.isVisible() && await page.getByText('human-takeover', { exact: false }).first().isVisible(), 'user takeover settled the review before the delayed model result')
+  check('p1-officer-ui-takeover', await takeoverCard.isVisible() && await page.getByText(/Taken over by user|用户已接管/i).first().isVisible(), 'user takeover settled the review')
+  await wait(5500)
+  check('p1-officer-ui-takeover-late-discarded', await takeoverCard.isVisible() && !(await page.getByText('late officer result', { exact: false }).first().isVisible().catch(() => false)), 'the 5s delayed Officer result did not overwrite the user takeover')
+  await page.getByRole('button', { name: /Ask Officer|交给 Officer 审查/i }).first().click()
+  await page.getByLabel(/Review title|审查标题/i).first().fill('P1-OFFICER-CANCEL')
+  await page.getByLabel(/Check items|检查项/i).first().fill('Cancel this review')
+  await page.getByLabel(/Allowed paths|允许读取的路径/i).first().fill(allowedFile)
+  await page.getByRole('button', { name: /Start review|开始审查/i }).first().click()
+  await page.getByText(/Reviewing…|审查中…/i).first().waitFor({ state: 'visible', timeout: 12_000 })
+  await page.getByRole('button', { name: /Cancel review|撤回审查/i }).first().click()
+  await page.getByText(/^(Cancelled|已撤回)$/).first().waitFor({ state: 'visible', timeout: 12_000 })
+  check('p1-officer-ui-cancel', await page.getByText('P1-OFFICER-CANCEL', { exact: true }).first().isVisible(), 'user cancel settled the manual Officer review')
   await page.screenshot({ path: join(EVIDENCE, 'ui.png'), fullPage: true })
   renameSync(join(workspace, '.dsh-guard'), join(workspace, '.guard-data-p4'))
   symlinkSync(join(workspace, '.guard-data-p4'), join(workspace, '.dsh-guard'), 'dir')

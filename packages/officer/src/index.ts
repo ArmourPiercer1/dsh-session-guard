@@ -156,10 +156,12 @@ function canonicalAllowed(workspace: string, entries: unknown): readonly Allowed
     if (typeof entry !== 'string' || entry.length === 0 || entry.length > 4096 || /[\u0000-\u001f\u007f]/.test(entry)) throw new Error('officer allowed path must be bounded text')
     const lexical = resolve(workspace, entry)
     if (!pathInside(workspace, lexical)) throw new Error('officer allowed path leaves the parent workspace')
-    const real = realpathSync(lexical)
+    let real: string
+    try { real = realpathSync(lexical) } catch { throw new Error('officer allowed path does not exist or is not accessible') }
     if (!pathInside(workspace, real)) throw new Error('officer allowed path leaves the parent workspace')
     if (guards.some(root => pathInside(root, real))) throw new Error('officer allowed path targets the guard policy directory')
-    const stat = statSync(real)
+    let stat: ReturnType<typeof statSync>
+    try { stat = statSync(real) } catch { throw new Error('officer allowed path is not accessible') }
     if (!stat.isFile() && !stat.isDirectory()) throw new Error('officer allowed path must be a file or directory')
     if (seen.has(real)) throw new Error('officer allowed paths must be unique')
     seen.add(real)

@@ -535,7 +535,7 @@ export function guardClient(load: (id: string) => unknown): {
   type SaveOutcome = 'saved' | 'stale' | 'invalid' | 'unavailable'
   type SaveReply = { outcome: SaveOutcome; reason?: string | undefined }
   type OfficerDecisionView = { decision: 'approve' | 'reject' | 'escalate'; reason: string; evidence: readonly string[]; uncertainties: readonly string[] }
-  type OfficerEntry = { id: string; title: string; state: 'running' | 'done' | 'error'; startedAt: number; decision?: OfficerDecisionView; error?: string }
+  type OfficerEntry = { id: string; title: string; state: 'running' | 'done' | 'error' | 'cancelled'; startedAt: number; decision?: OfficerDecisionView; error?: string }
   type OfficerReply = { entries: readonly OfficerEntry[] }
   type ReactApi = { createElement: (type: unknown, props?: Record<string, unknown> | null, ...children: unknown[]) => unknown; useEffect: (effect: () => void | (() => void), deps: readonly unknown[]) => void; useState: <T>(initial: T | (() => T)) => [T, (next: T | ((prev: T) => T)) => void]; useRef: <T>(initial: T) => { current: T } }
   const { createElement: h, useEffect, useRef, useState } = load('react') as ReactApi
@@ -609,7 +609,7 @@ export function guardClient(load: (id: string) => unknown): {
     const entries: OfficerEntry[] = []
     for (const raw of value.entries) {
       if (!isRecord(raw) || typeof raw.id !== 'string' || raw.id.length === 0 || typeof raw.title !== 'string' ||
-          (raw.state !== 'running' && raw.state !== 'done' && raw.state !== 'error') ||
+          (raw.state !== 'running' && raw.state !== 'done' && raw.state !== 'error' && raw.state !== 'cancelled') ||
           typeof raw.startedAt !== 'number' || !Number.isFinite(raw.startedAt)) return null
       const entry: OfficerEntry = { id: raw.id, title: raw.title, state: raw.state, startedAt: raw.startedAt }
       if (raw.error !== undefined) { if (typeof raw.error !== 'string') return null; entry.error = raw.error }
@@ -704,7 +704,7 @@ export function guardClient(load: (id: string) => unknown): {
       setupHow: '可在上方点击「编辑权限策略」在面板中创建或修改，也可在受限会话之外使用外部编辑器修正。本页会自动刷新。',
       templateNote: '下例仅允许读取 src 目录。', templateLabel: '最小权限模板',
       edit: '编辑权限策略', editTitle: '编辑权限策略', createPolicy: '创建初始策略', editHelp: '修改后先预览生效权限；保存需明确确认，保存后仍需重新信任。', previewChanges: '预览更改', previewingEditor: '正在预览…', savePolicy: '保存策略', savingPolicy: '正在保存…', cancelEdit: '取消编辑', changes: '更改',
-      policySaved: '策略已保存，请重新查看并确认权限。', policyStale: '策略文件已变化，请重新加载。', policySaveInvalid: '保存确认已失效，请重新预览。', policyLoadError: '无法读取策略文件。', policyCandidateError: '无法预览候选策略。', policyInvalid: '候选策略无效', policyUnavailable: '当前无法读取或写入策略。', policySaveError: '保存失败，请重试。', diff: '策略差异', officerTitle: 'Officer 审查', askOfficer: '交给 Officer 审查', officerTitleLabel: '审查标题', officerChecksLabel: '检查项（每行一项）', officerPathsLabel: '允许读取的路径（每行一项）', officerSkillsLabel: '允许技能（逗号分隔）', officerStart: '开始审查', officerCancelForm: '取消', officerReviewing: '审查中…', officerApproved: '已批准', officerRejected: '已拒绝', officerEscalated: '交还用户', officerFailed: '审查失败', officerApprove: '批准', officerReject: '拒绝', officerHandoff: '交还用户', officerCancelReview: '撤回审查', officerEvidence: '证据：', officerUncertainties: '不确定项：', officerError: 'Officer 不可用。', officerStartError: '无法开始审查。', officerTitleRequired: '请填写审查标题。', officerActiveError: '已有审查进行中。', officerClear: '清除结果', workspaceScope: '保存会写入工作区策略，并影响本工作区的 Guard 会话（当前为共享工作区信任；仅本会话作用域尚未实现）：', gestureError: '浏览器未确认用户手势，请直接点击按钮重试。',
+      policySaved: '策略已保存，请重新查看并确认权限。', policyStale: '策略文件已变化，请重新加载。', policySaveInvalid: '保存确认已失效，请重新预览。', policyLoadError: '无法读取策略文件。', policyCandidateError: '无法预览候选策略。', policyInvalid: '候选策略无效', policyUnavailable: '当前无法读取或写入策略。', policySaveError: '保存失败，请重试。', diff: '策略差异', officerTitle: 'Officer 审查', askOfficer: '交给 Officer 审查', officerTitleLabel: '审查标题', officerChecksLabel: '检查项（每行一项）', officerPathsLabel: '允许读取的路径（每行一项）', officerSkillsLabel: '允许技能（逗号分隔）', officerStart: '开始审查', officerCancelForm: '取消', officerReviewing: '审查中…', officerApproved: '已批准', officerRejected: '已拒绝', officerEscalated: '交还用户', officerFailed: '审查失败', officerApprove: '批准', officerReject: '拒绝', officerHandoff: '交还用户', officerCancelReview: '撤回审查', officerEvidence: '证据：', officerUncertainties: '不确定项：', officerError: 'Officer 不可用。', officerStartError: '无法开始审查。', officerTitleRequired: '请填写审查标题。', officerActiveError: '已有审查进行中。', officerClear: '清除结果', officerAdvisory: '这是建议性 Officer 审查，不绑定任何审批请求，也不会批准、拒绝或执行任何工具；决定理由和证据仍是不可信模型文本。', officerCancelled: '已撤回', officerExpired: '已过期', officerHuman: '用户已接管', workspaceScope: '保存会写入工作区策略，并影响本工作区的 Guard 会话（当前为共享工作区信任；仅本会话作用域尚未实现）：', gestureError: '浏览器未确认用户手势，请直接点击按钮重试。',
     } : {
       title: 'Session permissions', review: 'Review permissions', change: 'Change permissions', reviewing: 'Reviewing…', confirming: 'Confirming…', confirm: 'Confirm enable', reload: 'Reload changes', cancel: 'Cancel',
       frame: 'Permission confirmation result', preview: 'Permission change preview', paused: 'Paused', trusted: 'Trusted', needs: 'Needs review', changed: 'Changed', digest: 'SHA-256 ', previous: 'Previous SHA-256 ',
@@ -714,7 +714,7 @@ export function guardClient(load: (id: string) => unknown): {
       setupHow: 'Use "Edit policy" above to create or edit the policy from this panel, or edit it outside this restricted session. This page checks for changes automatically.',
       templateNote: 'This example allows reads under src only.', templateLabel: 'Minimal policy template',
       edit: 'Edit policy', editTitle: 'Edit policy', createPolicy: 'Create initial policy', editHelp: 'Preview the effective permissions before saving; saving is explicitly confirmed and still requires a fresh trust confirmation afterwards.', previewChanges: 'Preview changes', previewingEditor: 'Previewing…', savePolicy: 'Save policy', savingPolicy: 'Saving…', cancelEdit: 'Cancel editing', changes: 'Changes',
-      policySaved: 'Policy saved. Review and confirm permissions again.', policyStale: 'The policy file changed. Reload and review again.', policySaveInvalid: 'The save confirmation expired or is invalid. Preview again.', policyLoadError: 'Could not read the policy file.', policyCandidateError: 'Could not preview the candidate policy.', policyInvalid: 'Invalid candidate policy', policyUnavailable: 'The policy cannot be read or written right now.', policySaveError: 'Save failed. Try again.', diff: 'Policy diff', officerTitle: 'Officer review', askOfficer: 'Ask Officer', officerTitleLabel: 'Review title', officerChecksLabel: 'Check items (one per line)', officerPathsLabel: 'Allowed paths (one per line)', officerSkillsLabel: 'Allowed skills (comma-separated)', officerStart: 'Start review', officerCancelForm: 'Cancel', officerReviewing: 'Reviewing…', officerApproved: 'Approved', officerRejected: 'Rejected', officerEscalated: 'Returned to user', officerFailed: 'Review failed', officerApprove: 'Approve', officerReject: 'Reject', officerHandoff: 'Hand to me', officerCancelReview: 'Cancel review', officerEvidence: 'Evidence: ', officerUncertainties: 'Uncertainties: ', officerError: 'Officer is unavailable.', officerStartError: 'Could not start the review.', officerTitleRequired: 'Enter a review title.', officerActiveError: 'A review is already in progress.', officerClear: 'Clear results', workspaceScope: 'Saving writes the workspace policy and affects Guard sessions in this workspace (shared workspace trust; per-session scope is not implemented):', gestureError: 'The browser did not confirm a user gesture. Click the button directly and try again.',
+      policySaved: 'Policy saved. Review and confirm permissions again.', policyStale: 'The policy file changed. Reload and review again.', policySaveInvalid: 'The save confirmation expired or is invalid. Preview again.', policyLoadError: 'Could not read the policy file.', policyCandidateError: 'Could not preview the candidate policy.', policyInvalid: 'Invalid candidate policy', policyUnavailable: 'The policy cannot be read or written right now.', policySaveError: 'Save failed. Try again.', diff: 'Policy diff', officerTitle: 'Officer review', askOfficer: 'Ask Officer', officerTitleLabel: 'Review title', officerChecksLabel: 'Check items (one per line)', officerPathsLabel: 'Allowed paths (one per line)', officerSkillsLabel: 'Allowed skills (comma-separated)', officerStart: 'Start review', officerCancelForm: 'Cancel', officerReviewing: 'Reviewing…', officerApproved: 'Approved', officerRejected: 'Rejected', officerEscalated: 'Returned to user', officerFailed: 'Review failed', officerApprove: 'Approve', officerReject: 'Reject', officerHandoff: 'Hand to me', officerCancelReview: 'Cancel review', officerEvidence: 'Evidence: ', officerUncertainties: 'Uncertainties: ', officerError: 'Officer is unavailable.', officerStartError: 'Could not start the review.', officerTitleRequired: 'Enter a review title.', officerActiveError: 'A review is already in progress.', officerClear: 'Clear results', officerAdvisory: 'This is an advisory Officer review. It is not bound to any approval request, does not approve, reject or execute a tool, and its decision text is untrusted model output.', officerCancelled: 'Cancelled', officerExpired: 'Expired', officerHuman: 'Taken over by user', workspaceScope: 'Saving writes the workspace policy and affects Guard sessions in this workspace (shared workspace trust; per-session scope is not implemented):', gestureError: 'The browser did not confirm a user gesture. Click the button directly and try again.',
     }
     const [status, setStatus] = useState<StatusReply | null>(null), [preview, setPreview] = useState<ActivePreview | null>(null), [details, setDetails] = useState<DetailsReply | null>(null), [detailsError, setDetailsError] = useState(false)
     const [notice, setNotice] = useState<string | null>(null), [reviewing, setReviewing] = useState(false), [submitting, setSubmitting] = useState(false)
@@ -773,7 +773,7 @@ export function guardClient(load: (id: string) => unknown): {
       return () => { controller.abort(); if (timer !== undefined) clearInterval(timer) }
     }, [id, status?.id, status?.state])
     useEffect(() => {
-      if (!id || status?.id !== id || status.state === 'hidden') { setOfficer(null); return }
+      if (!id || status?.id !== id || status.state === 'hidden') { officerRef.current = null; setOfficer(null); return }
       let alive = true, timer: ReturnType<typeof setInterval> | undefined
       const controller = new AbortController()
       const load = (): void => {
@@ -849,8 +849,20 @@ export function guardClient(load: (id: string) => unknown): {
     }
     function officerStateLabel(entry: OfficerEntry): string {
       if (entry.state === 'running') return t.officerReviewing
+      if (entry.state === 'cancelled') return t.officerCancelled
       if (entry.state === 'error') return t.officerFailed
+      if (entry.decision?.reason === 'timeout') return t.officerExpired
       return entry.decision?.decision === 'approve' ? t.officerApproved : entry.decision?.decision === 'reject' ? t.officerRejected : t.officerEscalated
+    }
+    function officerReason(entry: OfficerEntry): string {
+      if (entry.state === 'cancelled') return t.officerCancelled
+      if (entry.state === 'error') return entry.error ?? t.officerFailed
+      if (entry.decision === undefined) return ''
+      if (entry.decision.reason === 'timeout') return t.officerExpired
+      if (entry.decision.reason === 'human-takeover') return t.officerHuman
+      if (entry.decision.reason === 'officer-error') return t.officerFailed
+      if (entry.decision.reason === 'officer-unavailable') return t.officerError
+      return entry.decision.reason
     }
     async function openEditor(): Promise<void> {
       if (!id || editorBusy || saving || submitting || reviewing) return
@@ -983,6 +995,7 @@ export function guardClient(load: (id: string) => unknown): {
       ) : null,
       visible && officer !== null && editor === null ? h('div', { style: css.panel, 'aria-label': t.officerTitle },
         h('div', { style: css.title }, t.officerTitle),
+        h('div', { style: css.muted }, t.officerAdvisory),
         officer.entries.map(entry => h('div', { key: entry.id, style: css.panel, role: 'group', 'aria-label': entry.title + ' ' + officerStateLabel(entry) },
           h('div', { style: css.title }, entry.title),
           h('div', { style: css.muted }, officerStateLabel(entry)),
@@ -993,11 +1006,11 @@ export function guardClient(load: (id: string) => unknown): {
             button(t.officerCancelReview, () => { void officerAction('/dsh-session-guard/officer/cancel', entry.id) }, officerBusy || editorBusy || saving || submitting),
           ) : null,
           entry.state === 'done' && entry.decision ? h('div', { style: css.panel },
-            h('div', { style: css.muted }, entry.decision.reason),
+            h('div', { style: css.muted }, officerReason(entry)),
             entry.decision.evidence.length > 0 ? h('div', { style: css.mono }, t.officerEvidence + entry.decision.evidence.join(', ')) : null,
             entry.decision.uncertainties.length > 0 ? h('div', { style: css.mono }, t.officerUncertainties + entry.decision.uncertainties.join(', ')) : null,
           ) : null,
-          entry.state === 'error' ? h('div', { style: css.notice }, entry.error ?? t.officerFailed) : null,
+          entry.state === 'error' ? h('div', { style: css.notice }, officerReason(entry)) : null,
         )),
         visible && officerError ? h('div', { role: 'status', style: css.notice }, officerError) : null,
         officerForm ? h('div', { style: css.panel },

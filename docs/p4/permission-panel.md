@@ -38,8 +38,8 @@ F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误�
   - 「保存策略」在受信点击 handler 内直接把 challenge 提交到隐藏 iframe（navigation/用户手势），不做异步后再 submit；普通 fetch 保存会被拒；保存成功后界面回到待确认，不自动信任，用户需再次 Review/Reload 并确认；
   - 保存失败（stale/invalid/unavailable）显示提示，stale 关闭编辑器，用户必须重新加载/预览；
   - 取消编辑不保存；页面 error / busy 状态与 aria-busy 更新；缺少 userActivation 时给出提示而不是静默失败；隐藏 iframe 导航有 15s 超时复位；保存 saved/stale 清空旧 details；异步 policy/candidate 读回带 sessionRef 防跨会话串写。
-- **Officer 人工审查（进度/接管）**：owner 路由 `/dsh-session-guard/officer/state|start|takeover|cancel`（沿用 owner/human peer 与 binding 校验）驱动 P3 `guardOfficer` 服务；面板在 Officer 可用时显示「交给 Officer 审查」，可填标题、检查项、允许路径、技能；审查中显示状态并可 Approve/Reject/Hand to me/取消；完成显示决定/理由/证据/不确定性；任务仅存在内存并随清理取消。真实 Firefox（P1）验证了结构化批准和限时模型延迟下的用户接管；当前**不是**自动把 P2 ask 按类型路由到 Officer，也不是 Officer 设置持久化。
-- 测试：`tests/p1/guard/config.test.ts` 覆盖候选规则变化、缺失文件、候选不得进入 trust、policy 读写/冲突/初始创建；`tests/p1/ordinary.mjs` 覆盖 policy read、候选有效/无效/不同规则/不写盘/未绑定/过期版本、CAS save 冲突、成功写入、一次性 token 重放、普通 fetch 保存被 403、隐藏 iframe/用户手势保存、source symlink 拒绝、产品编辑器预览/逐行 diff/save/重信任、共享工作区范围警告、缺失文件从面板创建初始策略（含模板全文和 0700/0600 权限）以及 Officer UI 的批准/接管。P1 ordinary 当前 **49 项**通过。同 root 第二个会话的自动撤权真实宿主回归尚未补。
+- **Officer 人工审查（进度/接管）**：owner 路由 `/dsh-session-guard/officer/state|start|takeover|cancel`（沿用 owner/human peer 与 binding 校验）驱动 P3 `guardOfficer` 服务；面板在 Officer 可用时显示「交给 Officer 审查」，可填标题、检查项、允许路径、技能；审查中显示状态并可 Approve/Reject/Hand to me/取消；完成显示决定/理由/证据/不确定性；任务仅存在内存并随清理取消。页面常驻提示：这是**建议性**审查，不绑定任何审批请求，不会批准/拒绝/执行工具，决定文本仍不可信。真实 Firefox（P1）验证了结构化批准、延迟 5s 结果下的用户接管及等待后迟到结果不覆盖、用户取消、页面 advisory 告警；当前**不是**自动把 P2 ask 按类型路由到 Officer，也不是 Officer 设置持久化。取消显示为已撤回，timeout 显示已过期，human-takeover/officer-error/officer-unavailable 有本地化；allowedPaths 无效路径返回 bounded 错误，不再带 raw ENOENT 路径。
+- 测试：`tests/p1/guard/config.test.ts` 覆盖候选规则变化、缺失文件、候选不得进入 trust、policy 读写/冲突/初始创建；`tests/p1/ordinary.mjs` 覆盖 policy read、候选有效/无效/不同规则/不写盘/未绑定/过期版本、CAS save 冲突、成功写入、一次性 token 重放、普通 fetch 保存被 403、隐藏 iframe/用户手势保存、source symlink 拒绝、产品编辑器预览/逐行 diff/save/重信任、共享工作区范围警告、缺失文件从面板创建初始策略（含模板全文和 0700/0600 权限）以及 Officer UI 的批准/接管。P1 ordinary 当前 **52 项**通过（含 Officer advisory、延迟接管、取消）。同 root 第二个会话的自动撤权真实宿主回归尚未补。
 - 独立审查 `.artifacts/research/review-p4b.md`（候选基础）残余 Blocker 0；新增 save 的审查 `.artifacts/research/review-p4b-save.md` 结论残余 Blocker 0但列出 NH1/NH2/NH3：
   - NH1 已修：save 改为 navigation/隐藏 iframe 手势，P1 加普通 fetch 403 和 iframe 成功保存断言；
   - NH2 代码已修：save 成功后调用端内 workspace invalidation，并清理同 root 其他会话的 route pending/records、取消旧 trust pending；真实双会话/长运行 PTY 回归仍待补；
@@ -49,6 +49,14 @@ F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误�
 ### P4b 编辑器 UI 独立审查
 
 `.artifacts/research/review-p4b-ui.md`：残余 Blocker 0，无自动信任、静默扩权、模型可达写策略、XSS/注入或凭据泄露；编辑器/旧按钮不残留。H1（共享工作区信任与产品承诺）仍是已知 NH3，本次加入共享工作区范围警告和受影响 Guard 会话列表作为缓解，未实现本会话作用域；H2 文档一致性已随本节和“尚未完成”清单修正；M1（手势特性提示）、M2（iframe timeout）、M3（保存后清 details）、M5（sessionRef 防串会话）已修；M4/M6/M7 部分保留；跨会话/PTY 回归仍缺。
+
+### P4b 人工 Officer UI 独立审查
+
+`.artifacts/research/review-p4b-officer.md`（HEAD b058682）：残余 Blocker 0；人工 UI 可作为 P4 内部增量，但不能作为自动 ask 路由基础。
+- H2 已修：页面显示 advisory-only 告警；决定文本不可信说明。
+- H3 仍是自动 ask 前置门禁：人工 job 的内存状态/固定标题/仅 parent 归属不满足未来自动 review 的接管与展示；自动路由前需要共享 registry 和稳定 envelope。
+- M1 已修：status hidden/失败分支同步清 `officerRef`；M3 已改：取消/超时/接管/失败状态本地化；M5 已改：P3 `canonicalAllowed` 捕获 realpath/stat 错误并返回 bounded 文案。
+- 仍保留：同源页面 bearer reviewId/peer-page 绑定未收紧（M2，当前单 owner 模型）；Officer 文本展示层脱敏未做（M4，已有 advisory 提示）；页面关闭/父 session dispose 不取消 review（M6，仅超时/手动取消/插件 clean 清理）；one-active 无队列（M7）；补充负例/超时/模型失败等测试（M10）。
 
 ## 审查指出的 P4 High 设计前置项（尚未实现）
 
@@ -61,8 +69,8 @@ F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误�
 - 右侧栏 `sidebarRightTabs` 入口和权限面板（当前面板仍是 `conversation.input.dock` 中的既有 Guard 组件）。
 - 信任作用域：仅本会话与保存到工作区的区分；当前仅有共享工作区范围警告/受影响会话列表，同 root 其他/新会话仍可能继承已确认工作区策略；需要 scope 决策和测试。
 - 工作区级保存重启后的行为、同 root 第二个会话/长运行 PTY 自动撤权真实回归。
-- P2 ask 自动路由到 Officer（指定类型策略/设置与 ask 元数据）、Officer 设置持久化及完整接管到实际执行语义；人工 Officer 审查/进度/接管 UI 已实现。
-- 编辑 UI/范围警告/手势超时修复与新增人工 Officer UI 的独立复审；自动 ask→Officer 与设置持久化未实现；当前未完成 P4。
+- P2 ask 自动路由到 Officer 需要共享 registry/稳定 envelope（askId、parent、workspace、tool/effect、scope、policy/trust revision、actor、state、settledBy），人工 `officerJobs` 不能直接支撑未来自动 review 的接管/展示；指定类型策略/设置、Officer 设置持久化和接管到实际执行语义尚未实现。人工 Officer 审查/进度/接管 UI 已实现且明确 advisory。
+- 编辑 UI/范围警告/手势超时修复与人工 Officer UI 的复审（review-p4b-officer.md 残余 Blocker 0；H2 advisory 已修；M1/M3/M5 已修；M2/M4/M6/M7 等记录）；自动 ask→Officer 与设置持久化未实现；当前未完成 P4。
 - 完整 P4 真实 Firefox 回归与独立审查/CI；当前只做 P3 合入与 P4 首增量的开口，不能视为 P4 完成。信任作用域/本会话保存和 ask→Officer 未实现，不能宣称满足产品完整承诺。
 
 ## 既有事实与接口

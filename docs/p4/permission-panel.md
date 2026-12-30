@@ -32,7 +32,13 @@ F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误�
   - `POST /dsh-session-guard/policy-save` 只接收 `id,challenge`，要求隐藏 iframe navigation（`sec-fetch-user`/iframe/navigate）而非普通 fetch；校验 challenge 绑定和过期后，先用 `writePolicyDocument` CAS 校验当前版本再写入；成功后返回 `saved`，调用 workspace invalidation 检查同 root 其他会话并取消旧 trust pending/当前绑定，**不自动信任**；版本冲突返回 `stale`，token 失效/重放返回 `invalid`。UI 必须在保存后重新走 preview/commit 确认。
 - `validatePolicy` 经 `ensure()` 可能创建/回收 activation 条目，不是零副作用；`readConfigCandidate` 纯解析。`previewDigest` 包含虚拟 sourceId，不用作写入 CAS；保存使用内容 `configDigest`/真实文件 digest。`createGuardTrust` 的 `fresh()` 拒绝 `sourceId: pending:*`。
 - bwrap 不可用映射为 `unavailable`，不误报为策略无效。
-- 测试：`tests/p1/guard/config.test.ts` 覆盖候选规则变化、缺失文件、候选不得进入 trust、policy 读写/冲突/初始创建；`tests/p1/ordinary.mjs` 覆盖 policy read、候选有效/无效/不同规则/不写盘/未绑定/过期版本、CAS save 冲突、成功写入、一次性 token 重放、普通 fetch 保存被 403、隐藏 iframe/用户手势保存和 source symlink 拒绝。P1 ordinary 当前 **38 项**通过。同 root 第二个会话的自动撤权真实宿主回归尚未补。
+- 产品面板编辑 UI（仍在既有 `conversation.input.dock` 内，非右栏）：
+  - 受信/暂停/待确认等可见状态提供「编辑权限策略」；读取 `/policy` 后显示 textarea，文件缺失时载入最小权限模板并支持从面板创建初始策略；
+  - 「预览更改」调用 `/policy-candidate`，在编辑器内展示候选生效权限和逐行 raw YAML diff；任何编辑会清除旧 challenge；
+  - 「保存策略」在受信点击 handler 内直接把 challenge 提交到隐藏 iframe（navigation/用户手势），不做异步后再 submit；普通 fetch 保存会被拒；保存成功后界面回到待确认，不自动信任，用户需再次 Review/Reload 并确认；
+  - 保存失败（stale/invalid/unavailable）显示提示，stale 关闭编辑器，用户必须重新加载/预览；
+  - 取消编辑不保存；页面 error / busy 状态与 aria-busy 更新。
+- 测试：`tests/p1/guard/config.test.ts` 覆盖候选规则变化、缺失文件、候选不得进入 trust、policy 读写/冲突/初始创建；`tests/p1/ordinary.mjs` 覆盖 policy read、候选有效/无效/不同规则/不写盘/未绑定/过期版本、CAS save 冲突、成功写入、一次性 token 重放、普通 fetch 保存被 403、隐藏 iframe/用户手势保存、source symlink 拒绝、产品编辑器预览/差异/save/重信任和缺失文件从面板创建初始策略。P1 ordinary 当前 **45 项**通过。同 root 第二个会话的自动撤权真实宿主回归尚未补。
 - 独立审查 `.artifacts/research/review-p4b.md`（候选基础）残余 Blocker 0；新增 save 的审查 `.artifacts/research/review-p4b-save.md` 结论残余 Blocker 0但列出 NH1/NH2/NH3：
   - NH1 已修：save 改为 navigation/隐藏 iframe 手势，P1 加普通 fetch 403 和 iframe 成功保存断言；
   - NH2 代码已修：save 成功后调用端内 workspace invalidation，并清理同 root 其他会话的 route pending/records、取消旧 trust pending；真实双会话/长运行 PTY 回归仍待补；

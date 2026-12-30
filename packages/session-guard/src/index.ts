@@ -529,6 +529,11 @@ export function guardClient(load: (id: string) => unknown): {
   type ActivePreview = { id: string; outcome: 'preview'; challenge: string; digest?: string | undefined; previous?: string | undefined; preview?: string | undefined; expires?: number | undefined; action: 'enable' | 'reload' }
   type PreviewReply = ActivePreview | { id: string; outcome: 'trusted' | 'unavailable'; reason?: string }
   type CommitOutcome = 'enabled' | 'reloaded' | 'cancelled' | 'changed' | 'expired' | 'invalid'
+  type PolicyReply = { id: string; exists: boolean; content?: string | undefined; digest?: string | undefined }
+  type CandidateReply = { id: string; outcome: 'candidate'; challenge: string; preview: string; previewDigest: string; configDigest: string; revision: number; expires: number }
+  type EditorCandidate = CandidateReply & { content: string; baseline: string }
+  type SaveOutcome = 'saved' | 'stale' | 'invalid' | 'unavailable'
+  type SaveReply = { outcome: SaveOutcome; reason?: string | undefined }
   type ReactApi = { createElement: (type: unknown, props?: Record<string, unknown> | null, ...children: unknown[]) => unknown; useEffect: (effect: () => void | (() => void), deps: readonly unknown[]) => void; useState: <T>(initial: T | (() => T)) => [T, (next: T | ((prev: T) => T)) => void]; useRef: <T>(initial: T) => { current: T } }
   const { createElement: h, useEffect, useRef, useState } = load('react') as ReactApi
   const POLICY_PATH = '.dsh-guard/policy.yaml'
@@ -571,6 +576,60 @@ export function guardClient(load: (id: string) => unknown): {
     if (typeof preview !== 'string' || typeof digest !== 'string' || digest.length === 0) return null
     return { trustRevision: revision, preview, digest }
   }
+  function parsePolicy(value: unknown, id: string): PolicyReply | null {
+    if (!isRecord(value) || value.id !== id || value.outcome !== 'policy') return null
+    if (value.exists === false) return { id, exists: false }
+    if (value.exists !== true || typeof value.content !== 'string' || typeof value.digest !== 'string' || value.digest.length === 0) return null
+    return { id, exists: true, content: value.content, digest: value.digest }
+  }
+  function parseCandidate(value: unknown, id: string): CandidateReply | null {
+    if (!isRecord(value) || value.id !== id || value.outcome !== 'candidate') return null
+    const challenge = value.challenge, preview = value.preview, previewDigest = value.previewDigest
+    const configDigest = value.configDigest, revision = value.revision, expires = value.expires
+    if (typeof challenge !== 'string' || challenge.length === 0 || typeof preview !== 'string' ||
+        typeof previewDigest !== 'string' || typeof configDigest !== 'string' || configDigest.length === 0 ||
+        typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0 ||
+        typeof expires !== 'number' || !Number.isFinite(expires)) return null
+    return { id, outcome: 'candidate', challenge, preview, previewDigest, configDigest, revision, expires }
+  }
+  function parseSave(value: unknown): SaveReply | null {
+    if (!isRecord(value)) return null
+    const outcome = value.outcome
+    if (outcome !== 'saved' && outcome !== 'stale' && outcome !== 'invalid' && outcome !== 'unavailable') return null
+    return { outcome, ...(typeof value.reason === 'string' && value.reason ? { reason: value.reason } : {}) }
+  }
+  function diffPolicy(before: string, after: string): readonly Readonly<{ sign: string; text: string }>[] {
+    const a = before.split('\n'), b = after.split('\n'), rows = a.length, cols = b.length
+    if (rows * cols > 250_000) {
+      let prefix = 0, suffix = 0
+      while (prefix < rows && prefix < cols && a[prefix] === b[prefix]) prefix += 1
+      while (suffix < rows - prefix && suffix < cols - prefix && a[rows - 1 - suffix] === b[cols - 1 - suffix]) suffix += 1
+      return [
+        ...a.slice(0, prefix).map(text => ({ sign: ' ', text })),
+        ...a.slice(prefix, rows - suffix).map(text => ({ sign: '-', text })),
+        ...b.slice(prefix, cols - suffix).map(text => ({ sign: '+', text })),
+        ...a.slice(rows - suffix).map(text => ({ sign: ' ', text })),
+      ]
+    }
+    const dp = Array.from({ length: rows + 1 }, () => new Array<number>(cols + 1).fill(0))
+    for (let row = 1; row <= rows; row += 1) {
+      for (let col = 1; col <= cols; col += 1) {
+        dp[row]![col] = a[row - 1]! === b[col - 1]! ? dp[row - 1]![col - 1]! + 1 : Math.max(dp[row - 1]![col]!, dp[row]![col - 1]!)
+      }
+    }
+    const result: Array<Readonly<{ sign: string; text: string }>> = []
+    let row = rows, col = cols
+    while (row > 0 || col > 0) {
+      if (row > 0 && col > 0 && a[row - 1]! === b[col - 1]!) {
+        result.push({ sign: ' ', text: a[row - 1]! }); row -= 1; col -= 1
+      } else if (col > 0 && (row === 0 || dp[row]![col - 1]! >= dp[row - 1]![col]!)) {
+        result.push({ sign: '+', text: b[col - 1]! }); col -= 1
+      } else {
+        result.push({ sign: '-', text: a[row - 1]! }); row -= 1
+      }
+    }
+    return result.reverse()
+  }
   function parseCommit(value: unknown): { outcome: CommitOutcome; reason?: string } | null {
     const outcome = isRecord(value) ? value.outcome : undefined
     if (outcome !== 'enabled' && outcome !== 'reloaded' && outcome !== 'cancelled' && outcome !== 'changed' && outcome !== 'expired' && outcome !== 'invalid') return null
@@ -597,6 +656,7 @@ export function guardClient(load: (id: string) => unknown): {
     guidePath: { ...box, fontFamily: mono, fontSize: '11.5px', padding: '0 3px', border, borderRadius: '3px' },
     templateNote: { ...box, opacity: 0.68, overflowWrap: 'anywhere' },
     actions: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }, hidden: { display: 'none' },
+    editor: { ...box, width: '100%', minHeight: '9rem', margin: 0, padding: '8px', resize: 'vertical', whiteSpace: 'pre', overflow: 'auto', fontFamily: mono, fontSize: '11.5px', lineHeight: 1.5, border, borderRadius: '5px', background: 'transparent', color: 'inherit' },
   }
   function Panel({ sessionId }: { sessionId?: string }): unknown {
     const id = typeof sessionId === 'string' ? sessionId : ''
@@ -607,27 +667,34 @@ export function guardClient(load: (id: string) => unknown): {
       trustedNote: '当前权限已受信任。', effective: '当前生效权限', revision: '受信任修订 ', detailsError: '暂时无法读取当前权限，将自动重试。', unavailable: '权限暂不可用。请检查 .dsh-guard/policy.yaml 后重试。', loadError: '无法加载权限。请检查 .dsh-guard/policy.yaml 后重新查看。', commitError: '无法确认，请重新查看。',
       enabled: '已启用', reloaded: '已重新加载', cancelled: '已取消', cChanged: '已更改', expired: '已过期', invalid: '已失效',
       setupTitle: '检查会话权限配置', setupIntro: '请检查工作区中的权限文件 ', setupIntroAfter: '。再次确认权限前，会话保持暂停。',
-      setupHow: '请在受限会话之外手动创建或修正该文件，例如使用外部编辑器、终端，或让不受限的会话协助准备。本页会自动刷新。',
+      setupHow: '可在上方点击「编辑权限策略」在面板中创建或修改，也可在受限会话之外使用外部编辑器修正。本页会自动刷新。',
       templateNote: '下例仅允许读取 src 目录。', templateLabel: '最小权限模板',
+      edit: '编辑权限策略', editTitle: '编辑权限策略', createPolicy: '创建初始策略', editHelp: '修改后先预览生效权限；保存需明确确认，保存后仍需重新信任。', previewChanges: '预览更改', previewingEditor: '正在预览…', savePolicy: '保存策略', savingPolicy: '正在保存…', cancelEdit: '取消编辑', changes: '更改',
+      policySaved: '策略已保存，请重新查看并确认权限。', policyStale: '策略文件已变化，请重新加载。', policySaveInvalid: '保存确认已失效，请重新预览。', policyLoadError: '无法读取策略文件。', policyCandidateError: '无法预览候选策略。', policyInvalid: '候选策略无效', policyUnavailable: '当前无法读取或写入策略。', policySaveError: '保存失败，请重试。',
     } : {
       title: 'Session permissions', review: 'Review permissions', change: 'Change permissions', reviewing: 'Reviewing…', confirming: 'Confirming…', confirm: 'Confirm enable', reload: 'Reload changes', cancel: 'Cancel',
       frame: 'Permission confirmation result', preview: 'Permission change preview', paused: 'Paused', trusted: 'Trusted', needs: 'Needs review', changed: 'Changed', digest: 'SHA-256 ', previous: 'Previous SHA-256 ',
       trustedNote: 'The current permissions are trusted.', effective: 'Effective permissions', revision: 'Trusted revision ', detailsError: 'The current permissions cannot be read right now; retrying automatically.', unavailable: 'Permissions are unavailable. Check .dsh-guard/policy.yaml and try again.', loadError: 'Could not load permissions. Check .dsh-guard/policy.yaml and review again.', commitError: 'Could not confirm. Review again.',
       enabled: 'enabled', reloaded: 'reloaded', cancelled: 'cancelled', cChanged: 'changed', expired: 'expired', invalid: 'invalid',
       setupTitle: 'Check session permissions', setupIntro: 'Check the workspace policy at ', setupIntroAfter: '. The session stays paused until permissions can be verified.',
-      setupHow: 'Edit the file outside this session. Use a text editor or an unrestricted session. This page checks for changes automatically.',
+      setupHow: 'Use "Edit policy" above to create or edit the policy from this panel, or edit it outside this restricted session. This page checks for changes automatically.',
       templateNote: 'This example allows reads under src only.', templateLabel: 'Minimal policy template',
+      edit: 'Edit policy', editTitle: 'Edit policy', createPolicy: 'Create initial policy', editHelp: 'Preview the effective permissions before saving; saving is explicitly confirmed and still requires a fresh trust confirmation afterwards.', previewChanges: 'Preview changes', previewingEditor: 'Previewing…', savePolicy: 'Save policy', savingPolicy: 'Saving…', cancelEdit: 'Cancel editing', changes: 'Changes',
+      policySaved: 'Policy saved. Review and confirm permissions again.', policyStale: 'The policy file changed. Reload and review again.', policySaveInvalid: 'The save confirmation expired or is invalid. Preview again.', policyLoadError: 'Could not read the policy file.', policyCandidateError: 'Could not preview the candidate policy.', policyInvalid: 'Invalid candidate policy', policyUnavailable: 'The policy cannot be read or written right now.', policySaveError: 'Save failed. Try again.',
     }
     const [status, setStatus] = useState<StatusReply | null>(null), [preview, setPreview] = useState<ActivePreview | null>(null), [details, setDetails] = useState<DetailsReply | null>(null), [detailsError, setDetailsError] = useState(false)
     const [notice, setNotice] = useState<string | null>(null), [reviewing, setReviewing] = useState(false), [submitting, setSubmitting] = useState(false)
+    const [editor, setEditor] = useState<{ content: string; baseline: string; exists: boolean; expectedDigest: string } | null>(null)
+    const [candidate, setCandidate] = useState<EditorCandidate | null>(null)
+    const [editorBusy, setEditorBusy] = useState(false), [editorError, setEditorError] = useState<string | null>(null), [saving, setSaving] = useState(false)
     const [frameName] = useState<string>(() => 'dsh-guard-result-' + (++sequence))
-    const frameRef = useRef<HTMLIFrameElement | null>(null), pending = useRef<{ id: string; frame: HTMLIFrameElement } | null>(null)
+    const frameRef = useRef<HTMLIFrameElement | null>(null), pending = useRef<{ kind: 'commit' | 'save'; id: string; frame: HTMLIFrameElement } | null>(null)
     const previewAbort = useRef<AbortController | null>(null), lastState = useRef<StatusState | null>(null)
     const clearPreview = (): void => { previewAbort.current?.abort(); previewAbort.current = null; setPreview(null); setReviewing(false) }
     const stateText: Record<StatusState, string> = { hidden: '', paused: t.paused, trusted: t.trusted, 'needs-review': t.needs, changed: t.changed }
     const commitText: Record<CommitOutcome, string> = { enabled: t.enabled, reloaded: t.reloaded, cancelled: t.cancelled, changed: t.cChanged, expired: t.expired, invalid: t.invalid }
     useEffect(() => {
-      clearPreview(); pending.current = null; lastState.current = null; setStatus(null); setNotice(null); setSubmitting(false)
+      clearPreview(); pending.current = null; lastState.current = null; setStatus(null); setNotice(null); setSubmitting(false); setEditor(null); setCandidate(null); setEditorError(null); setSaving(false); setEditorBusy(false)
       if (!id) return
       let alive = true, timer: ReturnType<typeof setTimeout> | undefined; const controller = new AbortController()
       async function poll(): Promise<void> {
@@ -683,18 +750,75 @@ export function guardClient(load: (id: string) => unknown): {
       if (!isRecord(event) || (event.isTrusted !== true && native?.isTrusted !== true) || window.top !== window || userActivation?.isActive !== true) return
       if (!preview || preview.id !== id || submitting || (action !== 'cancel' && action !== preview.action)) return
       const frame = frameRef.current; if (!frame || !document.body) return
-      pending.current = { id, frame }; setSubmitting(true); setNotice(null); setPreview(null)
+      pending.current = { kind: 'commit', id, frame }; setSubmitting(true); setNotice(null); setPreview(null)
       const form = document.createElement('form'); form.method = 'POST'; form.target = frameName; form.action = '/dsh-session-guard/commit'
       const fields: [string, string][] = [['id', id], ['challenge', preview.challenge], ['action', action]]
       for (const [name, value] of fields) { const input = document.createElement('input'); input.type = 'hidden'; input.name = name; input.value = value; form.append(input) }
       try { document.body.append(form); form.submit() } catch { pending.current = null; setSubmitting(false); setNotice(t.commitError) } finally { form.remove() }
     }
+    async function openEditor(): Promise<void> {
+      if (!id || editorBusy || saving || submitting || reviewing) return
+      clearPreview(); setNotice(null); setEditorError(null); setCandidate(null); setEditorBusy(true)
+      try {
+        const value = await request('/dsh-session-guard/policy', [['id', id]], new AbortController().signal)
+        const reply = parsePolicy(value, id)
+        if (reply) {
+          const baseline = reply.exists ? reply.content ?? '' : ''
+          setEditor({ content: reply.exists ? baseline : POLICY_TEMPLATE, baseline, exists: reply.exists, expectedDigest: reply.exists ? reply.digest ?? '' : '' })
+        } else if (isRecord(value) && typeof value.reason === 'string') setEditorError(t.policyUnavailable + ' ' + value.reason)
+        else setEditorError(t.policyLoadError)
+      } catch { setEditorError(t.policyLoadError) }
+      finally { setEditorBusy(false) }
+    }
+    async function previewEditor(): Promise<void> {
+      if (!id || !editor || editorBusy || saving || submitting) return
+      const snapshot = editor
+      setEditorBusy(true); setEditorError(null); setCandidate(null)
+      try {
+        const value = await request('/dsh-session-guard/policy-candidate', [
+          ['id', id], ['content', snapshot.content], ['expectedDigest', snapshot.expectedDigest],
+        ], new AbortController().signal)
+        const reply = parseCandidate(value, id)
+        if (reply) { setCandidate({ ...reply, content: snapshot.content, baseline: snapshot.baseline }); return }
+        if (isRecord(value)) {
+          if (value.outcome === 'stale') setEditorError(t.policyStale)
+          else if (value.outcome === 'unavailable') setEditorError(t.policyUnavailable + (typeof value.reason === 'string' && value.reason ? ' ' + value.reason : ''))
+          else if (value.outcome === 'invalid') setEditorError(t.policyInvalid + (typeof value.reason === 'string' && value.reason ? ' — ' + value.reason : ''))
+          else setEditorError(t.policyCandidateError)
+        } else setEditorError(t.policyCandidateError)
+      } catch { setEditorError(t.policyCandidateError) }
+      finally { setEditorBusy(false) }
+    }
+    function saveDraft(event: unknown): void {
+      const native = isRecord(event) && isRecord(event.nativeEvent) ? event.nativeEvent : undefined
+      const userActivation = (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation
+      if (!isRecord(event) || (event.isTrusted !== true && native?.isTrusted !== true) || window.top !== window || userActivation?.isActive !== true) return
+      if (!id || !editor || !candidate || candidate.id !== id || candidate.content !== editor.content || saving || submitting) return
+      const frame = frameRef.current; if (!frame || !document.body) return
+      pending.current = { kind: 'save', id, frame }; setSaving(true); setNotice(t.savingPolicy); setEditorError(null); setCandidate(null)
+      const form = document.createElement('form'); form.method = 'POST'; form.target = frameName; form.action = '/dsh-session-guard/policy-save'
+      for (const [name, value] of [['id', id], ['challenge', candidate.challenge]] as [string, string][]) {
+        const input = document.createElement('input'); input.type = 'hidden'; input.name = name; input.value = value; form.append(input)
+      }
+      try { document.body.append(form); form.submit() } catch { pending.current = null; setSaving(false); setEditorError(t.policySaveError) } finally { form.remove() }
+    }
     function onFrameLoad(): void {
       const ticket = pending.current; if (!ticket || ticket.id !== id) return
       pending.current = null
+      const text = (ticket.frame.contentDocument?.body?.textContent ?? '').trim()
+      if (ticket.kind === 'save') {
+        let parsed: SaveReply | null = null
+        try { if (text) parsed = parseSave(JSON.parse(text)) } catch {}
+        setSaving(false)
+        if (!parsed) { setCandidate(null); setEditorError(t.policySaveError); return }
+        if (parsed.outcome === 'saved') { setEditor(null); setCandidate(null); setEditorError(null); setNotice(t.policySaved) }
+        else if (parsed.outcome === 'stale') { setEditor(null); setCandidate(null); setEditorError(null); setNotice(t.policyStale) }
+        else if (parsed.outcome === 'invalid') { setCandidate(null); setNotice(t.policySaveInvalid) }
+        else { setCandidate(null); setNotice(t.policyUnavailable + (parsed.reason ? ' ' + parsed.reason : '')) }
+        return
+      }
       let outcome: CommitOutcome | null = null, reason = ''
       try {
-        const text = (ticket.frame.contentDocument?.body?.textContent ?? '').trim()
         if (text) {
           const parsed = parseCommit(JSON.parse(text))
           if (parsed) { outcome = parsed.outcome; reason = parsed.reason ?? '' }
@@ -708,21 +832,45 @@ export function guardClient(load: (id: string) => unknown): {
     const activePreview = preview && preview.id === id ? preview : null
     const showSetup = visible && shownStatus?.state === 'paused'
     const isReload = activePreview?.action === 'reload', message = submitting ? t.confirming : notice
+    const editorDiff = candidate ? diffPolicy(candidate.baseline, candidate.content) : []
     const button = (label: string, onClick: (event: unknown) => void, disabled = false): unknown =>
       h('button', { type: 'button', disabled, onClick, style: disabled ? { ...css.button, opacity: 0.55, cursor: 'default' } : css.button }, label)
-    return h('section', { hidden: !visible, 'aria-label': t.title, 'aria-busy': reviewing || submitting, style: visible ? css.section : css.hidden },
+    return h('section', { hidden: !visible, 'aria-label': t.title, 'aria-busy': reviewing || submitting || editorBusy || saving, style: visible ? css.section : css.hidden },
       h('iframe', { ref: (node: HTMLIFrameElement | null) => { frameRef.current = node }, name: frameName, title: t.frame, hidden: true, tabIndex: -1, style: css.hidden, onLoad: onFrameLoad }),
       visible ? h('span', { style: css.title }, t.title) : null,
       visible && shownStatus ? h('span', { style: css.muted }, stateText[shownStatus.state]) : null,
-      visible ? button(reviewing ? t.reviewing : shownStatus?.state === 'trusted' ? t.change : t.review, () => { void review() }, reviewing || submitting) : null,
+      visible && editor === null ? button(reviewing ? t.reviewing : shownStatus?.state === 'trusted' ? t.change : t.review, () => { void review() }, reviewing || submitting) : null,
+      visible && editor === null && !activePreview ? button(t.edit, () => { void openEditor() }, editorBusy || submitting || saving) : null,
       visible && message ? h('div', { role: 'status', 'aria-live': 'polite', style: css.notice }, message) : null,
-      showSetup ? h('div', { role: 'note', 'aria-label': t.setupTitle, style: css.guide },
+      showSetup && editor === null ? h('div', { role: 'note', 'aria-label': t.setupTitle, style: css.guide },
         h('div', { style: css.guideTitle }, t.setupTitle),
         h('div', { style: css.guideText }, t.setupIntro, h('code', { style: css.guidePath }, POLICY_PATH), t.setupIntroAfter),
         shownStatus?.reason ? h('div', { style: css.guideText }, shownStatus.reason) : null,
         h('div', { style: css.guideText }, t.setupHow),
         h('div', { style: css.templateNote }, t.templateNote),
         h('pre', { style: css.pre, tabIndex: 0, 'aria-label': t.templateLabel }, h('code', null, POLICY_TEMPLATE)),
+      ) : null,
+      visible && editor ? h('div', { style: css.panel },
+        h('div', { style: css.title }, editor.exists ? t.editTitle : t.createPolicy),
+        h('div', { style: css.muted }, t.editHelp),
+        h('textarea', { style: css.editor, value: editor.content, readOnly: editorBusy || saving || submitting, spellCheck: false, 'aria-label': t.editTitle, rows: 14,
+          onChange: (event: { target?: { value?: string } }) => {
+            const content = event.target?.value ?? ''
+            setEditor(current => current === null ? current : { ...current, content })
+            setCandidate(null); setEditorError(null)
+          } }),
+        h('div', { style: css.actions },
+          button(editorBusy ? t.previewingEditor : t.previewChanges, () => { void previewEditor() }, editorBusy || saving || submitting),
+          candidate ? button(t.savePolicy, event => saveDraft(event), editorBusy || saving || submitting) : null,
+          button(t.cancelEdit, () => { setEditor(null); setCandidate(null); setEditorError(null) }, editorBusy || saving || submitting),
+        ),
+        editorError ? h('div', { role: 'status', style: css.notice }, editorError) : null,
+        candidate ? h('div', { style: css.panel },
+          h('div', { style: css.title }, t.preview),
+          h('pre', { style: css.pre, tabIndex: 0, 'aria-label': t.preview }, candidate.preview),
+          h('div', { style: css.title }, t.changes),
+          h('pre', { style: css.pre, tabIndex: 0, 'aria-label': t.changes }, editorDiff.map(line => line.sign + ' ' + line.text).join('\n')),
+        ) : null,
       ) : null,
       visible && shownStatus?.state === 'trusted' && !activePreview && detailsError ? h('div', { style: css.notice, role: 'status' }, t.detailsError) : null,
       visible && shownStatus?.state === 'trusted' && !activePreview && details ? h('div', { style: css.panel },

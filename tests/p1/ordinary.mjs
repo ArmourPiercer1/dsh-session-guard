@@ -4,7 +4,7 @@
 // workspace policy, and exercise controlled read/bash against real files.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { HOST_BIN } from '../p0/lib/host.mjs'
@@ -336,6 +336,27 @@ tools:
   check('p1-policy-save-cas', saved?.outcome === 'saved' && saved?.digest === hash(policyFile) && readFileSync(policyFile, 'utf8') === savedPolicy, JSON.stringify(saved))
   const replay = await savePolicy({ id: details?.id, challenge: saveCandidate.body?.challenge })
   check('p1-policy-save-one-time', replay?.outcome === 'invalid', JSON.stringify(replay))
+
+  const editPolicy = page.getByRole('button', { name: /Edit policy|编辑权限策略/i }).first()
+  await editPolicy.waitFor({ state: 'visible', timeout: 12_000 })
+  await editPolicy.click()
+  const editor = page.locator('textarea').first()
+  await editor.waitFor({ state: 'visible', timeout: 10_000 })
+  await editor.fill(policyBeforeCandidate)
+  await page.getByRole('button', { name: /Preview changes|预览更改/i }).first().click()
+  await page.getByRole('button', { name: /Save policy|保存策略/i }).first().waitFor({ state: 'visible', timeout: 12_000 })
+  check('p1-policy-editor-preview', await page.getByText(/已选工具：bash、grep、read/).first().isVisible(), 'product editor shows effective candidate permissions')
+  await page.getByRole('button', { name: /Save policy|保存策略/i }).first().click()
+  await page.getByText(/Policy saved|策略已保存/i).first().waitFor({ state: 'visible', timeout: 15_000 })
+  check('p1-policy-editor-save', readFileSync(policyFile, 'utf8') === policyBeforeCandidate, 'product editor saved the original policy through the navigation gesture')
+  await page.getByText(/^(Changed|已更改)$/).first().waitFor({ state: 'visible', timeout: 12_000 })
+  check('p1-policy-editor-requires-trust', true, 'save does not auto-trust; the changed state is shown')
+  await page.getByRole('button', { name: /Review permissions|查看权限/i }).first().click()
+  const reloadConfirm = page.getByRole('button', { name: /Reload changes|重新加载更改|Confirm enable|确认启用/i }).first()
+  await reloadConfirm.waitFor({ state: 'visible', timeout: 10_000 })
+  await reloadConfirm.click()
+  await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
+  check('p1-policy-editor-retrust', true, 'saved policy required and completed a fresh trust confirmation')
   await page.screenshot({ path: join(EVIDENCE, 'ui.png'), fullPage: true })
   renameSync(join(workspace, '.dsh-guard'), join(workspace, '.guard-data-p4'))
   symlinkSync(join(workspace, '.guard-data-p4'), join(workspace, '.dsh-guard'), 'dir')
@@ -347,6 +368,24 @@ tools:
     return { status: response.status, body: await response.json() }
   }, details?.id)
   check('p1-policy-source-symlink-rejected', linkedPolicy.status === 200 && linkedPolicy.body?.outcome === 'unavailable' && /symlink/i.test(linkedPolicy.body?.reason ?? ''), JSON.stringify(linkedPolicy))
+  unlinkSync(join(workspace, '.dsh-guard'))
+  rmSync(join(workspace, '.guard-data-p4'), { recursive: true, force: true })
+  await page.getByText(/^(Paused|已暂停)$/).first().waitFor({ state: 'visible', timeout: 12_000 })
+  await page.getByRole('button', { name: /Edit policy|编辑权限策略/i }).first().click()
+  const createEditor = page.locator('textarea').first()
+  await createEditor.waitFor({ state: 'visible', timeout: 10_000 })
+  check('p1-policy-create-template', (await createEditor.inputValue()).includes('version: 1'), 'missing policy opens the editor with a template')
+  await page.getByRole('button', { name: /Preview changes|预览更改/i }).first().click()
+  await page.getByRole('button', { name: /Save policy|保存策略/i }).first().waitFor({ state: 'visible', timeout: 12_000 })
+  await page.getByRole('button', { name: /Save policy|保存策略/i }).first().click()
+  await page.getByText(/Policy saved|策略已保存/i).first().waitFor({ state: 'visible', timeout: 15_000 })
+  check('p1-policy-create-saved', existsSync(policyFile) && readFileSync(policyFile, 'utf8').includes('version: 1'), 'product editor created the initial policy file')
+  await page.getByRole('button', { name: /Review permissions|查看权限/i }).first().click()
+  const createConfirm = page.getByRole('button', { name: /Reload changes|重新加载更改|Confirm enable|确认启用/i }).first()
+  await createConfirm.waitFor({ state: 'visible', timeout: 10_000 })
+  await createConfirm.click()
+  await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
+  check('p1-policy-create-trusted', true, 'initial policy required and completed refresh confirmation')
 } catch (error) {
   check('p1-fatal', false, error?.stack ?? String(error))
 } finally {

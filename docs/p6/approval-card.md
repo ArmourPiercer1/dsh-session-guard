@@ -28,7 +28,7 @@
 
 ## 边界
 
-- 这是外部工具与工作区技能的真实卡闭环；MCP ask 的真实卡、120 秒 Guard 超时、Officer 建议与卡片并存和真实模型 provider 仍未覆盖（真实模型 schema 另有发布门禁）。
+- 这是外部工具与工作区技能的真实卡闭环；MCP ask 的真实卡、120 秒 Guard 超时、Officer 建议与卡片并存仍未覆盖。宿主侧模型 payload 已在 [schema-size.md](schema-size.md) 单独测量；真实 provider 的 schema/tokenization 仍是发布门禁。
 - 真实卡只有 `Allow once`/`Reject`；本测试不写“点击 Cancel”的假用例；取消以宿主 abort/回答者模式验证。
 - 本测试复制了 P2 gate 的 Web/Firefox 装配；尚未抽出共享 `ordinary-web` helper，属于测试维护性债务。
 - 安全文本展示只有控制/格式字符转义与截断，不承诺脱敏密钥或 PII。

@@ -673,7 +673,7 @@ export function guardClient(load: (id: string) => unknown): {
       setupHow: '可在上方点击「编辑权限策略」在面板中创建或修改，也可在受限会话之外使用外部编辑器修正。本页会自动刷新。',
       templateNote: '下例仅允许读取 src 目录。', templateLabel: '最小权限模板',
       edit: '编辑权限策略', editTitle: '编辑权限策略', createPolicy: '创建初始策略', editHelp: '修改后先预览生效权限；保存需明确确认，保存后仍需重新信任。', previewChanges: '预览更改', previewingEditor: '正在预览…', savePolicy: '保存策略', savingPolicy: '正在保存…', cancelEdit: '取消编辑', changes: '更改',
-      policySaved: '策略已保存，请重新查看并确认权限。', policyStale: '策略文件已变化，请重新加载。', policySaveInvalid: '保存确认已失效，请重新预览。', policyLoadError: '无法读取策略文件。', policyCandidateError: '无法预览候选策略。', policyInvalid: '候选策略无效', policyUnavailable: '当前无法读取或写入策略。', policySaveError: '保存失败，请重试。', workspaceScope: '保存会写入工作区策略，并影响本工作区的 Guard 会话（当前为共享工作区信任；仅本会话作用域尚未实现）：', gestureError: '浏览器未确认用户手势，请直接点击按钮重试。',
+      policySaved: '策略已保存，请重新查看并确认权限。', policyStale: '策略文件已变化，请重新加载。', policySaveInvalid: '保存确认已失效，请重新预览。', policyLoadError: '无法读取策略文件。', policyCandidateError: '无法预览候选策略。', policyInvalid: '候选策略无效', policyUnavailable: '当前无法读取或写入策略。', policySaveError: '保存失败，请重试。', diff: '策略差异', workspaceScope: '保存会写入工作区策略，并影响本工作区的 Guard 会话（当前为共享工作区信任；仅本会话作用域尚未实现）：', gestureError: '浏览器未确认用户手势，请直接点击按钮重试。',
     } : {
       title: 'Session permissions', review: 'Review permissions', change: 'Change permissions', reviewing: 'Reviewing…', confirming: 'Confirming…', confirm: 'Confirm enable', reload: 'Reload changes', cancel: 'Cancel',
       frame: 'Permission confirmation result', preview: 'Permission change preview', paused: 'Paused', trusted: 'Trusted', needs: 'Needs review', changed: 'Changed', digest: 'SHA-256 ', previous: 'Previous SHA-256 ',
@@ -683,7 +683,7 @@ export function guardClient(load: (id: string) => unknown): {
       setupHow: 'Use "Edit policy" above to create or edit the policy from this panel, or edit it outside this restricted session. This page checks for changes automatically.',
       templateNote: 'This example allows reads under src only.', templateLabel: 'Minimal policy template',
       edit: 'Edit policy', editTitle: 'Edit policy', createPolicy: 'Create initial policy', editHelp: 'Preview the effective permissions before saving; saving is explicitly confirmed and still requires a fresh trust confirmation afterwards.', previewChanges: 'Preview changes', previewingEditor: 'Previewing…', savePolicy: 'Save policy', savingPolicy: 'Saving…', cancelEdit: 'Cancel editing', changes: 'Changes',
-      policySaved: 'Policy saved. Review and confirm permissions again.', policyStale: 'The policy file changed. Reload and review again.', policySaveInvalid: 'The save confirmation expired or is invalid. Preview again.', policyLoadError: 'Could not read the policy file.', policyCandidateError: 'Could not preview the candidate policy.', policyInvalid: 'Invalid candidate policy', policyUnavailable: 'The policy cannot be read or written right now.', policySaveError: 'Save failed. Try again.', workspaceScope: 'Saving writes the workspace policy and affects Guard sessions in this workspace (shared workspace trust; per-session scope is not implemented):', gestureError: 'The browser did not confirm a user gesture. Click the button directly and try again.',
+      policySaved: 'Policy saved. Review and confirm permissions again.', policyStale: 'The policy file changed. Reload and review again.', policySaveInvalid: 'The save confirmation expired or is invalid. Preview again.', policyLoadError: 'Could not read the policy file.', policyCandidateError: 'Could not preview the candidate policy.', policyInvalid: 'Invalid candidate policy', policyUnavailable: 'The policy cannot be read or written right now.', policySaveError: 'Save failed. Try again.', diff: 'Policy diff', workspaceScope: 'Saving writes the workspace policy and affects Guard sessions in this workspace (shared workspace trust; per-session scope is not implemented):', gestureError: 'The browser did not confirm a user gesture. Click the button directly and try again.',
     }
     const [status, setStatus] = useState<StatusReply | null>(null), [preview, setPreview] = useState<ActivePreview | null>(null), [details, setDetails] = useState<DetailsReply | null>(null), [detailsError, setDetailsError] = useState(false)
     const [notice, setNotice] = useState<string | null>(null), [reviewing, setReviewing] = useState(false), [submitting, setSubmitting] = useState(false)
@@ -754,7 +754,7 @@ export function guardClient(load: (id: string) => unknown): {
       const native = isRecord(event) && isRecord(event.nativeEvent) ? event.nativeEvent : undefined
       const userActivation = (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation
       if (!isRecord(event) || (event.isTrusted !== true && native?.isTrusted !== true) || window.top !== window) return
-      if (userActivation?.isActive !== true) { setNotice(t.gestureError); return }
+      if (userActivation !== undefined && typeof userActivation.isActive === 'boolean' && userActivation.isActive !== true) { setNotice(t.gestureError); return }
       if (!preview || preview.id !== id || submitting || (action !== 'cancel' && action !== preview.action)) return
       const frame = frameRef.current; if (!frame || !document.body) return
       pending.current = { kind: 'commit', id, frame }; setSubmitting(true); setNotice(null); setPreview(null)
@@ -804,12 +804,12 @@ export function guardClient(load: (id: string) => unknown): {
       const native = isRecord(event) && isRecord(event.nativeEvent) ? event.nativeEvent : undefined
       const userActivation = (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation
       if (!isRecord(event) || (event.isTrusted !== true && native?.isTrusted !== true) || window.top !== window) return
-      if (userActivation?.isActive !== true) { setEditorError(t.gestureError); return }
+      if (userActivation !== undefined && typeof userActivation.isActive === 'boolean' && userActivation.isActive !== true) { setEditorError(t.gestureError); return }
       if (!id || !editor || !candidate || candidate.id !== id || candidate.content !== editor.content || saving || submitting) return
       const frame = frameRef.current; if (!frame || !document.body) return
       pending.current = { kind: 'save', id, frame }; setSaving(true); setNotice(t.savingPolicy); setEditorError(null); setCandidate(null)
       clearFrameTimer()
-      frameTimer.current = setTimeout(() => { const ticket = pending.current; if (ticket === null || ticket.id !== id) return; pending.current = null; setSaving(false); setEditorError(t.policySaveError) }, 15_000)
+      frameTimer.current = setTimeout(() => { const ticket = pending.current; if (ticket === null || ticket.id !== id) return; pending.current = null; setSaving(false); setNotice(null); setEditorError(t.policySaveError); setCandidate(null) }, 15_000)
       const form = document.createElement('form'); form.method = 'POST'; form.target = frameName; form.action = '/dsh-session-guard/policy-save'
       for (const [name, value] of [['id', id], ['challenge', candidate.challenge]] as [string, string][]) {
         const input = document.createElement('input'); input.type = 'hidden'; input.name = name; input.value = value; form.append(input)
@@ -823,7 +823,7 @@ export function guardClient(load: (id: string) => unknown): {
       if (ticket.kind === 'save') {
         let parsed: SaveReply | null = null
         try { if (text) parsed = parseSave(JSON.parse(text)) } catch {}
-        setSaving(false)
+        setSaving(false); setDetails(null); setDetailsError(false)
         if (!parsed) { setCandidate(null); setEditorError(t.policySaveError); return }
         if (parsed.outcome === 'saved') { setEditor(null); setCandidate(null); setEditorError(null); setDetails(null); setDetailsError(false); setNotice(t.policySaved) }
         else if (parsed.outcome === 'stale') { setEditor(null); setCandidate(null); setEditorError(null); setDetails(null); setDetailsError(false); setNotice(t.policyStale) }
@@ -885,7 +885,7 @@ export function guardClient(load: (id: string) => unknown): {
           h('div', { style: css.title }, t.preview),
           h('pre', { style: css.pre, tabIndex: 0, 'aria-label': t.preview }, candidate.preview),
           h('div', { style: css.title }, t.changes),
-          h('pre', { style: css.pre, tabIndex: 0, 'aria-label': t.changes }, editorDiff.map(line => line.sign + ' ' + line.text).join('\n')),
+          h('pre', { style: css.pre, tabIndex: 0, 'aria-label': t.diff }, editorDiff.map(line => line.sign + ' ' + line.text).join('\n')),
         ) : null,
       ) : null,
       visible && shownStatus?.state === 'trusted' && !activePreview && detailsError ? h('div', { style: css.notice, role: 'status' }, t.detailsError) : null,

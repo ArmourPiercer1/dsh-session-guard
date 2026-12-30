@@ -348,7 +348,7 @@ tools:
   await page.getByRole('button', { name: /Preview changes|预览更改/i }).first().click()
   await page.getByRole('button', { name: /Save policy|保存策略/i }).first().waitFor({ state: 'visible', timeout: 12_000 })
   check('p1-policy-editor-preview', await page.getByText(/已选工具：bash、grep、read/).first().isVisible(), 'product editor shows effective candidate permissions')
-  const diffText = await page.getByLabel(/Changes|更改/i).first().textContent()
+  const diffText = await page.getByLabel(/Policy diff|策略差异/i).first().textContent()
   check('p1-policy-editor-diff', typeof diffText === 'string' && diffText.includes('- tools: {}') && diffText.includes('+ tools:') && diffText.includes('+   read:'), 'product editor shows a line diff of the candidate')
   await page.getByRole('button', { name: /Save policy|保存策略/i }).first().click()
   await page.getByText(/Policy saved|策略已保存/i).first().waitFor({ state: 'visible', timeout: 15_000 })

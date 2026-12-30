@@ -140,6 +140,7 @@ tools:
         { tool: 'read', args: { file_path: allowedFile } },
         { text: 'P1 fallback acknowledged' },
       ] },
+      { contains: 'P1-STARTUP-MULTIPLE', responses: [{ text: 'P1 startup multiple acknowledged' }] },
       { contains: 'allowed/takeover', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'P1 auto officer recommends approval', evidence: [], uncertainties: [] } }] },
       { contains: 'Guard approval for glob', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'P1 auto officer approved', evidence: [], uncertainties: [] } }] },
       { contains: 'P1-AUTO-TAKEOVER', responses: [
@@ -190,6 +191,20 @@ tools:
     const composer = page.locator('[contenteditable="true"]').first()
     await composer.fill(text)
     await page.getByRole('button', { name: /Send message/i }).first().click()
+  }
+  async function selectGuardPreset() {
+    const presetButton = page.getByRole('button', { name: /Standard mode|受限会话/i }).first()
+    await presetButton.waitFor({ state: 'visible', timeout: 10_000 })
+    await presetButton.click(); await wait(250)
+    const guardOption = page.getByText('受限会话', { exact: true }).first()
+    await guardOption.waitFor({ state: 'visible', timeout: 5_000 })
+    await guardOption.click(); await wait(500)
+  }
+  async function newGuardSession(promptText) {
+    await page.getByRole('button', { name: /New session/i }).first().click()
+    await wait(700)
+    await selectGuardPreset()
+    await sendPrompt(promptText)
   }
   const savePolicy = async ({ id, challenge }) => {
     const token = Math.random().toString(36).slice(2)
@@ -503,30 +518,62 @@ tools:
     && await page.getByRole('group', { name: /P1-H1-TIMEOUTREASON.*(Expired|已过期)/i }).count() === 0,
     'untrusted decision reason cannot turn an approved review into expired UI state')
   await page.screenshot({ path: join(EVIDENCE, 'ui.png'), fullPage: true })
-  renameSync(join(workspace, '.dsh-guard'), join(workspace, '.guard-data-p4'))
-  symlinkSync(join(workspace, '.guard-data-p4'), join(workspace, '.dsh-guard'), 'dir')
-  const linkedPolicy = await page.evaluate(async id => {
-    const response = await fetch('/dsh-session-guard/policy', {
-      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ id }).toString(),
-    })
-    return { status: response.status, body: await response.json() }
-  }, details?.id)
-  check('p1-policy-source-symlink-rejected', linkedPolicy.status === 200 && linkedPolicy.body?.outcome === 'unavailable' && /symlink/i.test(linkedPolicy.body?.reason ?? ''), JSON.stringify(linkedPolicy))
-  unlinkSync(join(workspace, '.dsh-guard'))
-  rmSync(join(workspace, '.guard-data-p4'), { recursive: true, force: true })
-  await page.getByText(/^(Read-only|仅可查看)$/).first().waitFor({ state: 'visible', timeout: 12_000 })
-  check('p1-policy-fallback-readonly', true, 'missing .dsh-guard falls back to read-only')
+  // H1: a confirmed session that loses its policy must not silently widen read.
+  rmSync(join(workspace, '.dsh-guard'), { recursive: true, force: true })
+  const pausedAfterMissing = page.getByText(/^(Paused|已暂停)$/).first()
+  await pausedAfterMissing.waitFor({ state: 'visible', timeout: 12_000 })
+  check('p1-policy-h1-missing-pauses', await pausedAfterMissing.isVisible(), 'a confirmed session pauses when its policy disappears')
+
+  // A fresh session with multiple files must start read-only and let the human choose.
+  const controlDir = join(workspace, '.dsh-guard')
+  const strictFile = join(controlDir, 'strict.yaml')
+  mkdirSync(controlDir, { mode: 0o700 })
+  writeFileSync(policyFile, policyBeforeCandidate, { mode: 0o600 })
+  writeFileSync(strictFile, policyBeforeCandidate, { mode: 0o600 })
+  await newGuardSession('P1-STARTUP-MULTIPLE')
+  await page.getByText('P1 startup multiple acknowledged', { exact: true }).first().waitFor({ state: 'visible', timeout: 30_000 })
+  const readOnlyMultiple = page.getByText(/^(Read-only|仅可查看)$/).first()
+  await readOnlyMultiple.waitFor({ state: 'visible', timeout: 12_000 })
+  check('p1-policy-startup-multiple-fallback', await readOnlyMultiple.isVisible(), 'a fresh session with multiple policy files starts read-only')
+  const multiplePrompt = page.getByText(/Multiple permission policy files|发现多个权限配置文件/i).first()
+  await multiplePrompt.waitFor({ state: 'visible', timeout: 10_000 })
+  const policySelect = page.getByLabel(/Policy file|配置文件/i).first()
+  await policySelect.waitFor({ state: 'visible', timeout: 10_000 })
+  check('p1-policy-startup-multiple-selector', await policySelect.isVisible(), 'the human can choose among the files')
+  await policySelect.selectOption('strict.yaml')
+  await page.getByRole('button', { name: /Select policy file|选择配置文件/i }).first().click()
+  const policySelected = page.getByText(/Policy file selected|已选择配置文件/i).first()
+  await policySelected.waitFor({ state: 'visible', timeout: 10_000 })
+  check('p1-policy-startup-multiple-selected', await policySelected.isVisible()
+    && readFileSync(join(controlDir, 'policy.active'), 'utf8').trim() === 'strict.yaml', 'selection is explicit and persisted')
+  await page.getByRole('button', { name: /Review permissions|查看权限/i }).first().click()
+  const strictConfirm = page.getByRole('button', { name: /This session only|仅本会话/i }).first()
+  await strictConfirm.waitFor({ state: 'visible', timeout: 10_000 })
+  await strictConfirm.click()
+  await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
+  const strictScope = page.getByText(/Trust scope: this session only|信任范围：仅本会话/i).first()
+  await strictScope.waitFor({ state: 'visible', timeout: 12_000 })
+  check('p1-policy-startup-multiple-trusted', await strictScope.isVisible(), 'the selected file can be confirmed')
+  // Removing the explicit pointer makes the trusted session ambiguous; it must pause.
+  rmSync(join(controlDir, 'policy.active'))
+  const pausedAfterPointerRemoval = page.getByText(/^(Paused|已暂停)$/).first()
+  await pausedAfterPointerRemoval.waitFor({ state: 'visible', timeout: 12_000 })
+  check('p1-policy-h1-ambiguous-pauses', await pausedAfterPointerRemoval.isVisible(), 'a confirmed session pauses when its selected file becomes ambiguous')
+
+  // A fresh session with no policy must start read-only, prompt for configuration and expose only read.
+  rmSync(controlDir, { recursive: true, force: true })
+  const missingObserverStart = readJsonl(observerLog).length
+  await newGuardSession('P1-FALLBACK-READ')
+  await page.getByText('P1 fallback acknowledged', { exact: true }).first().waitFor({ state: 'visible', timeout: 30_000 })
+  const readOnlyMissing = page.getByText(/^(Read-only|仅可查看)$/).first()
+  await readOnlyMissing.waitFor({ state: 'visible', timeout: 12_000 })
+  check('p1-policy-fallback-readonly', await readOnlyMissing.isVisible(), 'a fresh session without .dsh-guard starts read-only')
   const fallbackPrompt = page.getByText(/No permission policy file was found|未找到.*权限配置文件/i).first()
   await fallbackPrompt.waitFor({ state: 'visible', timeout: 10_000 })
   check('p1-policy-fallback-prompt', await fallbackPrompt.isVisible(), 'missing policy shows a right-side configuration prompt')
-  const fallbackObserverStart = readJsonl(observerLog).length
-  await sendPrompt('P1-FALLBACK-READ')
-  await page.getByText('P1 fallback acknowledged', { exact: true }).first().waitFor({ state: 'visible', timeout: 30_000 })
-  await wait(400)
-  const fallbackRequest = readJsonl(join(EVIDENCE, 'model.jsonl')).filter(entry => entry.type === 'request' && entry.sessionId === details?.id).at(-1)
+  const fallbackRequest = readJsonl(join(EVIDENCE, 'model.jsonl')).filter(entry => entry.type === 'request').at(-1)
   check('p1-policy-fallback-tools-readonly', Array.isArray(fallbackRequest?.toolNames) && fallbackRequest.toolNames.length === 1 && fallbackRequest.toolNames[0] === 'read', JSON.stringify(fallbackRequest?.toolNames))
-  const fallbackRead = readJsonl(observerLog).slice(fallbackObserverStart).find(entry => entry.event === 'tool-result' && entry.sessionId === details?.id && entry.tool === 'read' && entry.isError === false && entry.text.includes('P1_ALLOWED_LINE'))
+  const fallbackRead = readJsonl(observerLog).slice(missingObserverStart).find(entry => entry.event === 'tool-result' && entry.sessionId === fallbackRequest?.sessionId && entry.tool === 'read' && entry.isError === false && entry.text.includes('P1_ALLOWED_LINE'))
   check('p1-policy-fallback-read-works', fallbackRead !== undefined, JSON.stringify(fallbackRead))
   await page.getByRole('button', { name: /Edit policy|编辑权限策略/i }).first().click()
   const createEditor = page.locator('textarea').first()
@@ -538,36 +585,13 @@ tools:
   await page.getByRole('button', { name: /Save policy|保存策略/i }).first().click()
   await page.getByText(/Policy saved|策略已保存/i).first().waitFor({ state: 'visible', timeout: 15_000 })
   check('p1-policy-create-saved', existsSync(policyFile) && readFileSync(policyFile, 'utf8') === initialTemplate
-    && (statSync(join(workspace, '.dsh-guard')).mode & 0o777) === 0o700 && (statSync(policyFile).mode & 0o777) === 0o600, 'product editor created the initial policy file with private modes')
+    && (statSync(controlDir).mode & 0o777) === 0o700 && (statSync(policyFile).mode & 0o777) === 0o600, 'product editor created the initial policy file with private modes')
   await page.getByRole('button', { name: /Review permissions|查看权限/i }).first().click()
   const createConfirm = page.getByRole('button', { name: /Save to workspace and (?:reload|enable)|保存到工作区并(?:重新加载|启用)/i }).first()
   await createConfirm.waitFor({ state: 'visible', timeout: 10_000 })
   await createConfirm.click()
   await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
   check('p1-policy-create-trusted', true, 'initial policy required and completed refresh confirmation')
-  const strictFile = join(workspace, '.dsh-guard', 'strict.yaml')
-  writeFileSync(strictFile, initialTemplate, { mode: 0o600 })
-  await page.getByText(/^(Read-only|仅可查看)$/).first().waitFor({ state: 'visible', timeout: 12_000 })
-  check('p1-policy-multiple-fallback', true, 'multiple policy files fall back to read-only')
-  const multiplePrompt = page.getByText(/Multiple permission policy files|发现多个权限配置文件/i).first()
-  await multiplePrompt.waitFor({ state: 'visible', timeout: 10_000 })
-  const policySelect = page.getByLabel(/Policy file|配置文件/i).first()
-  await policySelect.waitFor({ state: 'visible', timeout: 10_000 })
-  check('p1-policy-file-selector', await policySelect.isVisible(), 'the human can choose among policy files')
-  await policySelect.selectOption('strict.yaml')
-  await page.getByRole('button', { name: /Select policy file|选择配置文件/i }).first().click()
-  const policySelected = page.getByText(/Policy file selected|已选择配置文件/i).first()
-  await policySelected.waitFor({ state: 'visible', timeout: 10_000 })
-  check('p1-policy-file-selected', await policySelected.isVisible()
-    && readFileSync(join(workspace, '.dsh-guard', 'policy.active'), 'utf8').trim() === 'strict.yaml', 'selecting a policy file is explicit and persisted')
-  await page.getByRole('button', { name: /Review permissions|查看权限/i }).first().click()
-  const strictConfirm = page.getByRole('button', { name: /This session only|仅本会话/i }).first()
-  await strictConfirm.waitFor({ state: 'visible', timeout: 10_000 })
-  await strictConfirm.click()
-  await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
-  const strictScope = page.getByText(/Trust scope: this session only|信任范围：仅本会话/i).first()
-  await strictScope.waitFor({ state: 'visible', timeout: 12_000 })
-  check('p1-policy-file-trusted', await strictScope.isVisible(), 'the selected file can be confirmed and used')
   const ensureGuardSidebar = async () => {
     const visible = async () => await page.locator('[data-dsh-session-guard-sidebar]').isVisible().catch(() => false)
     if (await visible()) return true
@@ -584,6 +608,16 @@ tools:
     return await visible()
   }
   check('p1-guard-right-sidebar-panel', await ensureGuardSidebar(), 'session permissions open in the host right sidebar')
+  renameSync(controlDir, join(workspace, '.guard-data-p4'))
+  symlinkSync(join(workspace, '.guard-data-p4'), controlDir, 'dir')
+  const linkedPolicy = await page.evaluate(async id => {
+    const response = await fetch('/dsh-session-guard/policy', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id }).toString(),
+    })
+    return { status: response.status, body: await response.json() }
+  }, fallbackRequest?.sessionId)
+  check('p1-policy-source-symlink-rejected', linkedPolicy.status === 200 && linkedPolicy.body?.outcome === 'unavailable' && /symlink/i.test(linkedPolicy.body?.reason ?? ''), JSON.stringify(linkedPolicy))
 } catch (error) {
   check('p1-fatal', false, error?.stack ?? String(error))
 } finally {

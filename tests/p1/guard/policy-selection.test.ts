@@ -71,6 +71,8 @@ test('missing and multiple policy files use explicit selection or read-only fall
   assert.equal(readFileSync(join(control, 'strict.yaml'), 'utf8'), policy('build'))
   assert.equal(readFileSync(join(control, 'policy.yaml'), 'utf8'), policy('src'))
 
+  writeFileSync(join(control, 'policy.active'), '', { mode: 0o600 })
+  assert.equal(readPolicySelection(workspace).state, 'invalid')
   writeFileSync(join(control, 'policy.active'), 'missing.yaml\n', { mode: 0o600 })
   const invalid = readPolicySelection(workspace)
   assert.equal(invalid.state, 'invalid')
@@ -100,6 +102,12 @@ test('an unconfigured activation gets a read-only trust without writing the trus
   const challenge = trust.begin()
   assert.ok(challenge, 'a newly configured policy still requires human confirmation')
   assert.equal(stops, 1)
+  trust.confirm(challenge, 'workspace')
+  assert.equal(trust.details().scope, 'workspace')
+  writeFileSync(join(workspace, '.dsh-guard', 'strict.yaml'), policy('docs'), { mode: 0o600 })
+  assert.throws(() => trust.current(), /changed/)
+  assert.throws(() => trust.begin(), /configuration changed after a confirmed policy/)
+  assert.throws(() => trust.current())
 })
 
 test('a deeply nested hundred-path policy remains readable after the larger policy limit', async () => {
@@ -121,4 +129,23 @@ test('a deeply nested hundred-path policy remains readable after the larger poli
   assert.equal(JSON.stringify(config.snapshot).includes(paths[0]), true)
   writePolicySelection(workspace, 'policy.yaml')
   assert.equal(readPolicyDocument(workspace).digest, readConfig(context, registry).digest)
+})
+
+test('a fresh activation that adopts workspace trust does not later widen read through fallback', async t => {
+  const workspace = await newHome('guard-auto-workspace'), home = await newHome('guard-auto-home')
+  const context: Context = { subject: { product: 'guard', host: 'fallback-test', session: 'auto', generation: 1 }, workspace, revision: 1 }
+  mkdirSync(join(workspace, '.dsh-guard'), { mode: 0o700 })
+  writeFileSync(join(workspace, '.dsh-guard', 'policy.yaml'), policy('src'), { mode: 0o600 })
+  const first = createGuardTrust(home, () => readSelectedConfig(context, registry), () => {}, 'auto-user')
+  const challenge = first.begin(); assert.ok(challenge)
+  first.confirm(challenge, 'workspace')
+  first.close()
+  const second = createGuardTrust(home, () => readSelectedConfig(context, registry), () => {}, 'auto-user')
+  t.after(() => { try { second.close() } catch {} })
+  assert.equal(second.begin(), undefined)
+  assert.equal(second.details().scope, 'workspace')
+  assert.equal(second.current().fallback, undefined)
+  writeFileSync(join(workspace, '.dsh-guard', 'strict.yaml'), policy('docs'), { mode: 0o600 })
+  assert.throws(() => second.current(), /changed/)
+  assert.throws(() => second.begin(), /configuration changed after a confirmed policy/)
 })

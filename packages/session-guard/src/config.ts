@@ -363,7 +363,8 @@ function readPointerName(path: string): string | 'invalid' {
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     const info = fstatSync(fd, { bigint: true })
-    if (!info.isFile() || info.nlink !== 1n || info.size < 1n || info.size > 255n) fail('policy.source', 'use one regular policy.active selection file')
+    if (!info.isFile() || info.nlink !== 1n) fail('policy.source', 'use one regular policy.active selection file')
+    if (info.size < 1n || info.size > 255n) return 'invalid'
     const real = realpathSync('/proc/self/fd/' + fd)
     if (real !== path) fail('policy.source', 'remove symlinks or aliases from policy.active')
     const buffer = Buffer.alloc(256)

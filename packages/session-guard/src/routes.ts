@@ -330,7 +330,7 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort, 
           if (error instanceof PreviewAvailabilityError) return send(res, 200, { id, outcome: 'unavailable', reason: message(error) })
           return send(res, 200, { id, outcome: 'invalid', reason: message(error) })
         }
-      }, { keys: 'id,content,expectedDigest', maxBytes: MAX_POLICY_BYTES + 16_384 })
+      }, { keys: 'id,content,expectedDigest', maxBytes: MAX_POLICY_BYTES * 12 })
       route('/dsh-session-guard/policy-save', 'policy-save', true, (form, id, peer, res) => {
         const live = binding(id)
         if (!live) { forget(id); return send(res, 403, { id, outcome: 'unavailable' }) }

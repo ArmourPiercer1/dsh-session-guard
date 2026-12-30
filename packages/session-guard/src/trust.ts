@@ -41,6 +41,7 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
   let active: Active | undefined
   let pending: Pending | undefined
   let sessionRevision = 0
+  let configured = false
   let closed = false
   let busy = false
   let failure: Readonly<{ error: unknown }> | undefined
@@ -70,6 +71,11 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
     let next: Fresh
     try { next = fresh() } catch (error) { if (active !== undefined) return suspend(error); throw error }
     if (next.config.fallback !== undefined) {
+      if (configured) {
+        if (active !== undefined) stopActive()
+        pending = undefined
+        throw new Error('policy configuration changed after a confirmed policy; choose a policy file or restore the configuration')
+      }
       if (active?.scope === 'readonly' && same(active.binding, next.binding)) return undefined
       if (active !== undefined) stopActive()
       active = Object.freeze({ config: next.config, binding: next.binding, revision: 1, scope: 'readonly' })
@@ -87,6 +93,7 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
       if (!keepSession) {
         if (active !== undefined) stopActive()
         active = Object.freeze({ config: next.config, binding: next.binding, revision: state.revision, scope: 'workspace' })
+        configured = true
         return undefined
       }
     }
@@ -118,9 +125,11 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
         if (!Number.isSafeInteger(revision) || revision !== entry.revision + 1) throw new Error("trust store did not apply the expected revision")
         active = Object.freeze({ config: next.config, binding: next.binding, revision, scope })
       }
+      configured = true
     } else {
       sessionRevision += 1
       active = Object.freeze({ config: next.config, binding: next.binding, revision: sessionRevision, scope })
+      configured = true
     }
   }
   const cancelNow = (): void => { stopActive() }

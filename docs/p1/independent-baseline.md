@@ -40,7 +40,7 @@ policy/execution/dsh-adapter 三个内部包，根 `npm ci` 用于类型检查�
 
 - tarball SHA-256：`0939f1a3fcf97a3e7fbd1f73cf4b9b845364a2f36589d644e3861253c0c339a2`（由 `npm run build` 打印的 `hash`；不同源码改动会改变它）
 - helper SHA-256：`9c748cfd2a538b60e5e94bdbab111973dbabcb72a5790cb3905f38e92f8d1a9c`
-- 当前 P1 验证：`npm run typecheck` 通过；`npm run build` 通过；`p1:unit` 8/8 通过（含 trust-scope session/workspace、显式晋升与竞态采用、策略候选/选择/只读回退与 100 路径深层规则）；P4/P6 扩展后的普通会话回归 `p1:ordinary` 76 项检查通过（P1 基线为 21 项，后五十五项包含 P4/P6 启动回退、多策略文件选择、 生效权限/details API/受信任修订、负向路由、候选预检、policy read/CAS save/一次性 token/导航手势/source 形状、产品编辑器/逐行 diff/save/重信任、共享工作区范围警告、初始创建（模板/权限）、自动 ask 批准/接管拒绝/自动 envelope、人工 Officer advisory/批准/延迟接管/取消、H1 authoritative-status、真实宿主卡 Allow/Reject、Guard approval/execution receipt 和右侧栏面板断言）；`npm test` 的工程检查通过。
+- 当前 P1 验证：`npm run typecheck` 通过；`npm run build` 通过；`p1:unit` 9/9 通过（含信任作用域 session/workspace、显式晋升与竞态采用、策略候选/选择/空与无效指针回退、只读回退不落盘、自动采用工作区信任后的失去策略暂停与 100 路径深层规则）；P4/P6 扩展后的普通会话回归 `p1:ordinary` 78 项检查通过（P1 基线为 21 项，后五十七项包含 P4/P6 新会话启动回退、多策略文件选择、 生效权限/details API/受信任修订、负向路由、候选预检、policy read/CAS save/一次性 token/导航手势/source 形状、产品编辑器/逐行 diff/save/重信任、共享工作区范围警告、初始创建（模板/权限）、自动 ask 批准/接管拒绝/自动 envelope、人工 Officer advisory/批准/延迟接管/取消、H1 authoritative-status、真实宿主卡 Allow/Reject、Guard approval/execution receipt 和右侧栏面板断言）；`npm test` 的工程检查通过。
 
 ## 未决
 

@@ -343,7 +343,7 @@ function makeEntry(
     try {
       const config = trust.current()
       revision = config.context.revision
-      trusted = confirmed === config && acquired && registration.owns(agent)
+      trusted = confirmed === config && acquired && registration.owns(agent) && config.fallback === undefined
     } catch { trusted = false }
     return Object.freeze({ trusted, revision })
   }

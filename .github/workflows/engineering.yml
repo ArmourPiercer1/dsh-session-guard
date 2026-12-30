@@ -20,6 +20,7 @@ jobs:
       - run: node --test tests/engineering/*.test.mjs
       - run: node scripts/check.mjs
       - run: npm run p5:unit
+      - run: npm run p4:unit
 
   p5-managed:
     runs-on: ubuntu-latest

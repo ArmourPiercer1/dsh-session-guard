@@ -11,7 +11,7 @@ import { authorizeWeb, sandboxAvailability } from '@dsh-session-guard/execution'
 import type { Capability, Context, ToolKey } from '@dsh-session-guard/policy'
 import { readConfig, readConfigCandidate, type GuardConfig } from './config.ts'
 import { previewConfig, type SandboxAvailability } from './preview.ts'
-import { createGuardTrust, type Challenge } from './trust.ts'
+import { createGuardTrust, type Challenge, type TrustScope } from './trust.ts'
 import { createGuardSessionService } from './service.ts'
 import { createGuardOfficer } from '@dsh-session-guard/officer'
 import { createOfficerHub, type OfficerHub } from './officer-hub.ts'
@@ -34,13 +34,13 @@ export type ManagedRegistration = Registration & Readonly<{
 }>
 export type GuardActivation = Readonly<{
   begin(): Challenge | undefined
-  accept(challenge: Challenge): void
+  accept(challenge: Challenge, scope: TrustScope): void
   cancel(): void
   reload(): Challenge | undefined
   close(): void
   current(): boolean
   inspect(): Readonly<{ trusted: boolean; revision: number }>
-  details(): Readonly<{ trustRevision: number; preview: string; digest: string }>
+  details(): Readonly<{ trustRevision: number; preview: string; digest: string; scope: TrustScope }>
   tools(): readonly string[]
   validatePolicy(content: string): Readonly<{ preview: string; previewDigest: string; configDigest: string; revision: number }>
   ready(): Promise<void>
@@ -48,7 +48,7 @@ export type GuardActivation = Readonly<{
 export type GuardHostActivation = ManagedRegistration & ReviewPort & Readonly<{
   close(): Promise<void>
   inspect(sessionId: string): Readonly<{ trusted: boolean; revision: number }>
-  details(sessionId: string): Readonly<{ trustRevision: number; preview: string; digest: string }>
+  details(sessionId: string): Readonly<{ trustRevision: number; preview: string; digest: string; scope: TrustScope }>
   tools?(sessionId: string): readonly string[]
   validatePolicy(sessionId: string, content: string): Readonly<{ preview: string; previewDigest: string; configDigest: string; revision: number }>
   invalidateWorkspace(sessionId: string): void
@@ -287,20 +287,26 @@ function makeEntry(
     try {
       const challenge = trust.begin()
       if (challenge !== undefined) {
-        detach()
+        let stillTrusted = true
+        try { trust.current() } catch { stillTrusted = false }
+        if (!stillTrusted) detach()
         return challenge
       }
       settle()
       return undefined
     } catch (error) { abort(); throw error }
   }
-  const accept = (challenge: Challenge): void => {
+  const accept = (challenge: Challenge, scope: TrustScope): void => {
     if (closed) throw new Error('guard activation is closed')
-    try { trust.confirm(challenge); settle() } catch (error) { abort(); throw error }
+    try { trust.confirm(challenge, scope); settle() } catch (error) { abort(); throw error }
   }
   const cancel = (): void => {
     if (closed) return
-    try { trust.cancel() } finally { detach() }
+    try { trust.cancelPending() } finally {
+      let stillTrusted = true
+      try { trust.current() } catch { stillTrusted = false }
+      if (!stillTrusted) detach()
+    }
   }
   const close = (): void => {
     if (closed) return
@@ -462,7 +468,7 @@ export async function activateGuard(
       } catch { return false }
     },
     begin(sessionId: string) { requireOpen(); return checkWorkspace(sessionId).begin() },
-    accept(sessionId: string, challenge: Challenge) { requireOpen(); node(sessionId).activation.accept(challenge) },
+    accept(sessionId: string, challenge: Challenge, scope: TrustScope) { requireOpen(); node(sessionId).activation.accept(challenge, scope) },
     cancel(sessionId: string) { requireOpen(); node(sessionId).activation.cancel() },
     reload(sessionId: string) { requireOpen(); return checkWorkspace(sessionId).reload() },
     inspect(sessionId: string) { requireOpen(); return ensure(sessionId).inspect() },
@@ -527,7 +533,7 @@ function createActivationRouter(host: Host, ordinary: GuardHostActivation, manag
     async ready(agent: Agent) { await pickAgent(agent).ready?.(agent) },
     owns(agent: Agent) { try { return pickAgent(agent).owns(agent) } catch { return false } },
     begin(sessionId: string) { return pick(sessionId).begin(sessionId) },
-    accept(sessionId: string, challenge: Challenge) { pick(sessionId).accept(sessionId, challenge) },
+    accept(sessionId: string, challenge: Challenge, scope: TrustScope) { pick(sessionId).accept(sessionId, challenge, scope) },
     cancel(sessionId: string) { pick(sessionId).cancel(sessionId) },
     reload(sessionId: string) { return pick(sessionId).reload(sessionId) },
     inspect(sessionId: string) { return pick(sessionId).inspect(sessionId) },
@@ -653,8 +659,9 @@ export function guardClient(load: (id: string) => unknown): {
   }) => void
 } {
   type StatusState = 'hidden' | 'paused' | 'trusted' | 'needs-review' | 'changed'
+  type TrustScopeView = 'session' | 'workspace'
   type StatusReply = { state: StatusState; id: string; reason?: string }
-  type DetailsReply = { trustRevision: number; preview: string; digest: string }
+  type DetailsReply = { trustRevision: number; preview: string; digest: string; scope: TrustScopeView }
   type ActivePreview = { id: string; outcome: 'preview'; challenge: string; digest?: string | undefined; previous?: string | undefined; preview?: string | undefined; expires?: number | undefined; action: 'enable' | 'reload' }
   type PreviewReply = ActivePreview | { id: string; outcome: 'trusted' | 'unavailable'; reason?: string }
   type CommitOutcome = 'enabled' | 'reloaded' | 'cancelled' | 'changed' | 'expired' | 'invalid'
@@ -704,10 +711,11 @@ export function guardClient(load: (id: string) => unknown): {
   }
   function parseDetails(value: unknown, id: string): DetailsReply | null {
     if (!isRecord(value) || value.id !== id || value.outcome !== 'details') return null
-    const revision = value.trustRevision, preview = value.preview, digest = value.digest
+    const revision = value.trustRevision, preview = value.preview, digest = value.digest, scope = value.scope
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) return null
     if (typeof preview !== 'string' || typeof digest !== 'string' || digest.length === 0) return null
-    return { trustRevision: revision, preview, digest }
+    if (scope !== 'session' && scope !== 'workspace') return null
+    return { trustRevision: revision, preview, digest, scope }
   }
   function parsePolicy(value: unknown, id: string): PolicyReply | null {
     if (!isRecord(value) || value.id !== id || value.outcome !== 'policy') return null
@@ -855,25 +863,25 @@ export function guardClient(load: (id: string) => unknown): {
     const id = typeof sessionId === 'string' ? sessionId : ''
     const zh = String(document.documentElement.lang || navigator.language || '').trim().toLowerCase().startsWith('zh')
     const t = zh ? {
-      title: '会话权限', review: '查看权限', change: '更改权限', reviewing: '正在查看…', confirming: '正在确认…', confirm: '确认启用', reload: '重新加载更改', cancel: '取消',
+      title: '会话权限', review: '查看权限', change: '更改权限', reviewing: '正在查看…', confirming: '正在确认…', confirm: '确认启用', reload: '重新加载更改', cancel: '取消', sessionEnable: '仅本会话启用', workspaceEnable: '保存到工作区并启用', sessionReload: '仅本会话重新加载', workspaceReload: '保存到工作区并重新加载', scopeNote: '仅本会话只在当前 Guard 激活内有效，不写入工作区信任；保存到工作区会让本工作区其他 Guard 会话在配置相同时自动信任。请明确选择。', trustScope: '信任范围：', scopeSession: '仅本会话（当前 Guard 激活）', scopeWorkspace: '保存到工作区',
       frame: '权限确认结果', preview: '权限更改预览', paused: '已暂停', trusted: '已信任', needs: '待确认', changed: '已更改', digest: 'SHA-256 ', previous: '此前 SHA-256 ',
       trustedNote: '当前权限已受信任。', effective: '当前生效权限', revision: '受信任修订 ', detailsError: '暂时无法读取当前权限，将自动重试。', unavailable: '权限暂不可用。请检查 .dsh-guard/policy.yaml 后重试。', loadError: '无法加载权限。请检查 .dsh-guard/policy.yaml 后重新查看。', commitError: '无法确认，请重新查看。',
       enabled: '已启用', reloaded: '已重新加载', cancelled: '已取消', cChanged: '已更改', expired: '已过期', invalid: '已失效',
       setupTitle: '检查会话权限配置', setupIntro: '请检查工作区中的权限文件 ', setupIntroAfter: '。再次确认权限前，会话保持暂停。',
       setupHow: '可在上方点击「编辑权限策略」在面板中创建或修改，也可在受限会话之外使用外部编辑器修正。本页会自动刷新。',
       templateNote: '下例仅允许读取 src 目录。', templateLabel: '最小权限模板',
-      edit: '编辑权限策略', editTitle: '编辑权限策略', createPolicy: '创建初始策略', editHelp: '修改后先预览生效权限；保存需明确确认，保存后仍需重新信任。', previewChanges: '预览更改', previewingEditor: '正在预览…', savePolicy: '保存策略', savingPolicy: '正在保存…', cancelEdit: '取消编辑', changes: '更改',
-      policySaved: '策略已保存，请重新查看并确认权限。', policyStale: '策略文件已变化，请重新加载。', policySaveInvalid: '保存确认已失效，请重新预览。', policyLoadError: '无法读取策略文件。', policyCandidateError: '无法预览候选策略。', policyInvalid: '候选策略无效', policyUnavailable: '当前无法读取或写入策略。', policySaveError: '保存失败，请重试。', diff: '策略差异', officerTitle: 'Officer 审查', askOfficer: '交给 Officer 审查', officerTitleLabel: '审查标题', officerChecksLabel: '检查项（每行一项）', officerPathsLabel: '允许读取的路径（每行一项）', officerSkillsLabel: '允许技能（逗号分隔）', officerStart: '开始审查', officerCancelForm: '取消', officerReviewing: '审查中…', officerApproved: '已批准', officerRejected: '已拒绝', officerEscalated: '交还用户', officerFailed: '审查失败', officerApprove: '批准', officerReject: '拒绝', officerHandoff: '交还用户', officerCancelReview: '撤回审查', officerEvidence: '证据：', officerUncertainties: '不确定项：', officerError: 'Officer 不可用。', officerStartError: '无法开始审查。', officerTitleRequired: '请填写审查标题。', officerActiveError: '已有审查进行中。', officerClear: '清除结果', officerAdvisory: '所有 Officer 审查都是建议性的。手工审查不绑定审批；自动 ask 审查也只提供建议，实际批准/拒绝/执行仍由宿主审批卡片中的用户决定。决定理由和证据是不可信模型文本。', officerAskBound: '绑定 ask 的审查（建议）：', officerAskEffects: '效果：', officerPolicyRevision: '策略修订：', officerTrustRevision: '信任修订：', officerAllowedPaths: 'Officer 读取路径：', officerDelegated: '自动交给 Officer 的类型：', officerConfigError: '自动审查配置无效：', officerAdvisoryTag: '建议性', officerAskStillNeedsApproval: '这只设置 Officer 建议；仍需用户在宿主审批卡片中批准。', officerUntrustedReason: 'Officer 理由（不可信）：', officerUserApproved: '用户已批准', officerUserRejected: '用户已拒绝', officerUserEscalated: '用户已交还', officerGuardCancelled: '守卫：审批已取消', officerSettledBy: '处理方：', officerByOfficer: 'Officer', officerByUser: '用户', officerBySystem: '系统', officerGuardAllowed: '守卫：仅本次允许', officerGuardDenied: '守卫：拒绝', officerGuardFallback: '交回宿主审批', officerGuardApplyFailed: '批准未能生效', officerGuardExpired: '批准窗口过期', officerExecutionExecuted: '执行：已完成', officerExecutionFailed: '执行：失败', officerExecutionPending: '执行：等待或未报告', officerApprovedByOfficer: 'Officer 已批准', officerRejectedByOfficer: 'Officer 已拒绝', officerEscalatedByOfficer: 'Officer 转交用户', officerCancelled: '已撤回', officerExpired: '已过期', officerHuman: '用户已接管', workspaceScope: '保存会写入工作区策略，并影响本工作区的 Guard 会话（当前为共享工作区信任；仅本会话作用域尚未实现）：', gestureError: '浏览器未确认用户手势，请直接点击按钮重试。',
+      edit: '编辑权限策略', editTitle: '编辑权限策略', createPolicy: '创建初始策略', editHelp: '修改后先预览生效权限；保存需明确确认，配置或来源变化后仍需重新确认。', previewChanges: '预览更改', previewingEditor: '正在预览…', savePolicy: '保存策略', savingPolicy: '正在保存…', cancelEdit: '取消编辑', changes: '更改',
+      policySaved: '策略已保存，请重新查看并确认权限。', policyStale: '策略文件已变化，请重新加载。', policySaveInvalid: '保存确认已失效，请重新预览。', policyLoadError: '无法读取策略文件。', policyCandidateError: '无法预览候选策略。', policyInvalid: '候选策略无效', policyUnavailable: '当前无法读取或写入策略。', policySaveError: '保存失败，请重试。', diff: '策略差异', officerTitle: 'Officer 审查', askOfficer: '交给 Officer 审查', officerTitleLabel: '审查标题', officerChecksLabel: '检查项（每行一项）', officerPathsLabel: '允许读取的路径（每行一项）', officerSkillsLabel: '允许技能（逗号分隔）', officerStart: '开始审查', officerCancelForm: '取消', officerReviewing: '审查中…', officerApproved: '已批准', officerRejected: '已拒绝', officerEscalated: '交还用户', officerFailed: '审查失败', officerApprove: '批准', officerReject: '拒绝', officerHandoff: '交还用户', officerCancelReview: '撤回审查', officerEvidence: '证据：', officerUncertainties: '不确定项：', officerError: 'Officer 不可用。', officerStartError: '无法开始审查。', officerTitleRequired: '请填写审查标题。', officerActiveError: '已有审查进行中。', officerClear: '清除结果', officerAdvisory: '所有 Officer 审查都是建议性的。手工审查不绑定审批；自动 ask 审查也只提供建议，实际批准/拒绝/执行仍由宿主审批卡片中的用户决定。决定理由和证据是不可信模型文本。', officerAskBound: '绑定 ask 的审查（建议）：', officerAskEffects: '效果：', officerPolicyRevision: '策略修订：', officerTrustRevision: '信任修订：', officerAllowedPaths: 'Officer 读取路径：', officerDelegated: '自动交给 Officer 的类型：', officerConfigError: '自动审查配置无效：', officerAdvisoryTag: '建议性', officerAskStillNeedsApproval: '这只设置 Officer 建议；仍需用户在宿主审批卡片中批准。', officerUntrustedReason: 'Officer 理由（不可信）：', officerUserApproved: '用户已批准', officerUserRejected: '用户已拒绝', officerUserEscalated: '用户已交还', officerGuardCancelled: '守卫：审批已取消', officerSettledBy: '处理方：', officerByOfficer: 'Officer', officerByUser: '用户', officerBySystem: '系统', officerGuardAllowed: '守卫：仅本次允许', officerGuardDenied: '守卫：拒绝', officerGuardFallback: '交回宿主审批', officerGuardApplyFailed: '批准未能生效', officerGuardExpired: '批准窗口过期', officerExecutionExecuted: '执行：已完成', officerExecutionFailed: '执行：失败', officerExecutionPending: '执行：等待或未报告', officerApprovedByOfficer: 'Officer 已批准', officerRejectedByOfficer: 'Officer 已拒绝', officerEscalatedByOfficer: 'Officer 转交用户', officerCancelled: '已撤回', officerExpired: '已过期', officerHuman: '用户已接管', workspaceScope: '保存策略会写入工作区策略文件，并影响本工作区的 Guard 会话；确认权限时再显式选择“仅本会话”或“保存到工作区”信任范围：', gestureError: '浏览器未确认用户手势，请直接点击按钮重试。',
     } : {
-      title: 'Session permissions', review: 'Review permissions', change: 'Change permissions', reviewing: 'Reviewing…', confirming: 'Confirming…', confirm: 'Confirm enable', reload: 'Reload changes', cancel: 'Cancel',
+      title: 'Session permissions', review: 'Review permissions', change: 'Change permissions', reviewing: 'Reviewing…', confirming: 'Confirming…', confirm: 'Confirm enable', reload: 'Reload changes', cancel: 'Cancel', sessionEnable: 'This session only', workspaceEnable: 'Save to workspace and enable', sessionReload: 'This session only, reload', workspaceReload: 'Save to workspace and reload', scopeNote: 'This session only applies to the current Guard activation and is not written to workspace trust. Save to workspace lets other Guard sessions in this workspace trust the same configuration automatically. Choose explicitly.', trustScope: 'Trust scope: ', scopeSession: 'this session only (current Guard activation)', scopeWorkspace: 'saved to workspace',
       frame: 'Permission confirmation result', preview: 'Permission change preview', paused: 'Paused', trusted: 'Trusted', needs: 'Needs review', changed: 'Changed', digest: 'SHA-256 ', previous: 'Previous SHA-256 ',
       trustedNote: 'The current permissions are trusted.', effective: 'Effective permissions', revision: 'Trusted revision ', detailsError: 'The current permissions cannot be read right now; retrying automatically.', unavailable: 'Permissions are unavailable. Check .dsh-guard/policy.yaml and try again.', loadError: 'Could not load permissions. Check .dsh-guard/policy.yaml and review again.', commitError: 'Could not confirm. Review again.',
       enabled: 'enabled', reloaded: 'reloaded', cancelled: 'cancelled', cChanged: 'changed', expired: 'expired', invalid: 'invalid',
       setupTitle: 'Check session permissions', setupIntro: 'Check the workspace policy at ', setupIntroAfter: '. The session stays paused until permissions can be verified.',
       setupHow: 'Use "Edit policy" above to create or edit the policy from this panel, or edit it outside this restricted session. This page checks for changes automatically.',
       templateNote: 'This example allows reads under src only.', templateLabel: 'Minimal policy template',
-      edit: 'Edit policy', editTitle: 'Edit policy', createPolicy: 'Create initial policy', editHelp: 'Preview the effective permissions before saving; saving is explicitly confirmed and still requires a fresh trust confirmation afterwards.', previewChanges: 'Preview changes', previewingEditor: 'Previewing…', savePolicy: 'Save policy', savingPolicy: 'Saving…', cancelEdit: 'Cancel editing', changes: 'Changes',
-      policySaved: 'Policy saved. Review and confirm permissions again.', policyStale: 'The policy file changed. Reload and review again.', policySaveInvalid: 'The save confirmation expired or is invalid. Preview again.', policyLoadError: 'Could not read the policy file.', policyCandidateError: 'Could not preview the candidate policy.', policyInvalid: 'Invalid candidate policy', policyUnavailable: 'The policy cannot be read or written right now.', policySaveError: 'Save failed. Try again.', diff: 'Policy diff', officerTitle: 'Officer review', askOfficer: 'Ask Officer', officerTitleLabel: 'Review title', officerChecksLabel: 'Check items (one per line)', officerPathsLabel: 'Allowed paths (one per line)', officerSkillsLabel: 'Allowed skills (comma-separated)', officerStart: 'Start review', officerCancelForm: 'Cancel', officerReviewing: 'Reviewing…', officerApproved: 'Approved', officerRejected: 'Rejected', officerEscalated: 'Returned to user', officerFailed: 'Review failed', officerApprove: 'Approve', officerReject: 'Reject', officerHandoff: 'Hand to me', officerCancelReview: 'Cancel review', officerEvidence: 'Evidence: ', officerUncertainties: 'Uncertainties: ', officerError: 'Officer is unavailable.', officerStartError: 'Could not start the review.', officerTitleRequired: 'Enter a review title.', officerActiveError: 'A review is already in progress.', officerClear: 'Clear results', officerAdvisory: 'All Officer reviews are advisory. Manual reviews are not bound to an approval, and automatic ask reviews only recommend; the host approval card still requires your decision before any grant. Decision text and evidence remain untrusted model output.', officerAskBound: 'Ask-bound review (advisory): ', officerAskEffects: 'Effects: ', officerPolicyRevision: 'Policy revision: ', officerTrustRevision: 'Trust revision: ', officerAllowedPaths: 'Officer allowed paths: ', officerDelegated: 'Ask-bound tools: ', officerConfigError: 'Automatic review configuration is invalid: ', officerAdvisoryTag: 'Advisory', officerAskStillNeedsApproval: 'This only sets the Officer recommendation; your approval in the host approval card is still required.', officerUntrustedReason: 'Officer reason (untrusted): ', officerUserApproved: 'User approved', officerUserRejected: 'User rejected', officerUserEscalated: 'User returned it', officerGuardCancelled: 'Guard: approval cancelled', officerSettledBy: 'Settled by: ', officerByOfficer: 'Officer', officerByUser: 'User', officerBySystem: 'System', officerGuardAllowed: 'Guard: allowed once', officerGuardDenied: 'Guard: denied', officerGuardFallback: 'Handed to host approval', officerGuardApplyFailed: 'Approval could not be applied', officerGuardExpired: 'Approval window expired', officerExecutionExecuted: 'Execution: completed', officerExecutionFailed: 'Execution: failed', officerExecutionPending: 'Execution: waiting or not reported', officerApprovedByOfficer: 'Officer approved', officerRejectedByOfficer: 'Officer rejected', officerEscalatedByOfficer: 'Officer escalated to user', officerCancelled: 'Cancelled', officerExpired: 'Expired', officerHuman: 'Taken over by user', workspaceScope: 'Saving writes the workspace policy and affects Guard sessions in this workspace (shared workspace trust; per-session scope is not implemented):', gestureError: 'The browser did not confirm a user gesture. Click the button directly and try again.',
+      edit: 'Edit policy', editTitle: 'Edit policy', createPolicy: 'Create initial policy', editHelp: 'Preview the effective permissions before saving; saving is explicitly confirmed, and a changed configuration or source still requires a fresh trust confirmation.', previewChanges: 'Preview changes', previewingEditor: 'Previewing…', savePolicy: 'Save policy', savingPolicy: 'Saving…', cancelEdit: 'Cancel editing', changes: 'Changes',
+      policySaved: 'Policy saved. Review and confirm permissions again.', policyStale: 'The policy file changed. Reload and review again.', policySaveInvalid: 'The save confirmation expired or is invalid. Preview again.', policyLoadError: 'Could not read the policy file.', policyCandidateError: 'Could not preview the candidate policy.', policyInvalid: 'Invalid candidate policy', policyUnavailable: 'The policy cannot be read or written right now.', policySaveError: 'Save failed. Try again.', diff: 'Policy diff', officerTitle: 'Officer review', askOfficer: 'Ask Officer', officerTitleLabel: 'Review title', officerChecksLabel: 'Check items (one per line)', officerPathsLabel: 'Allowed paths (one per line)', officerSkillsLabel: 'Allowed skills (comma-separated)', officerStart: 'Start review', officerCancelForm: 'Cancel', officerReviewing: 'Reviewing…', officerApproved: 'Approved', officerRejected: 'Rejected', officerEscalated: 'Returned to user', officerFailed: 'Review failed', officerApprove: 'Approve', officerReject: 'Reject', officerHandoff: 'Hand to me', officerCancelReview: 'Cancel review', officerEvidence: 'Evidence: ', officerUncertainties: 'Uncertainties: ', officerError: 'Officer is unavailable.', officerStartError: 'Could not start the review.', officerTitleRequired: 'Enter a review title.', officerActiveError: 'A review is already in progress.', officerClear: 'Clear results', officerAdvisory: 'All Officer reviews are advisory. Manual reviews are not bound to an approval, and automatic ask reviews only recommend; the host approval card still requires your decision before any grant. Decision text and evidence remain untrusted model output.', officerAskBound: 'Ask-bound review (advisory): ', officerAskEffects: 'Effects: ', officerPolicyRevision: 'Policy revision: ', officerTrustRevision: 'Trust revision: ', officerAllowedPaths: 'Officer allowed paths: ', officerDelegated: 'Ask-bound tools: ', officerConfigError: 'Automatic review configuration is invalid: ', officerAdvisoryTag: 'Advisory', officerAskStillNeedsApproval: 'This only sets the Officer recommendation; your approval in the host approval card is still required.', officerUntrustedReason: 'Officer reason (untrusted): ', officerUserApproved: 'User approved', officerUserRejected: 'User rejected', officerUserEscalated: 'User returned it', officerGuardCancelled: 'Guard: approval cancelled', officerSettledBy: 'Settled by: ', officerByOfficer: 'Officer', officerByUser: 'User', officerBySystem: 'System', officerGuardAllowed: 'Guard: allowed once', officerGuardDenied: 'Guard: denied', officerGuardFallback: 'Handed to host approval', officerGuardApplyFailed: 'Approval could not be applied', officerGuardExpired: 'Approval window expired', officerExecutionExecuted: 'Execution: completed', officerExecutionFailed: 'Execution: failed', officerExecutionPending: 'Execution: waiting or not reported', officerApprovedByOfficer: 'Officer approved', officerRejectedByOfficer: 'Officer rejected', officerEscalatedByOfficer: 'Officer escalated to user', officerCancelled: 'Cancelled', officerExpired: 'Expired', officerHuman: 'Taken over by user', workspaceScope: 'Saving writes the workspace policy and affects Guard sessions in this workspace; the trust confirmation separately asks you to choose this session only or save the trust to the workspace:', gestureError: 'The browser did not confirm a user gesture. Click the button directly and try again.',
     }
     const [status, setStatus] = useState<StatusReply | null>(null), [preview, setPreview] = useState<ActivePreview | null>(null), [details, setDetails] = useState<DetailsReply | null>(null), [detailsError, setDetailsError] = useState(false)
     const [notice, setNotice] = useState<string | null>(null), [reviewing, setReviewing] = useState(false), [submitting, setSubmitting] = useState(false)
@@ -961,18 +969,19 @@ export function guardClient(load: (id: string) => unknown): {
       } catch { if (previewAbort.current === controller && !controller.signal.aborted) { setPreview(null); setNotice(t.loadError) } }
       finally { if (previewAbort.current === controller) { previewAbort.current = null; setReviewing(false) } }
     }
-    function submit(event: unknown, action: 'enable' | 'reload' | 'cancel'): void {
+    function submit(event: unknown, action: 'enable' | 'reload' | 'cancel', scope?: TrustScopeView): void {
       const native = isRecord(event) && isRecord(event.nativeEvent) ? event.nativeEvent : undefined
       const userActivation = (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation
       if (!isRecord(event) || (event.isTrusted !== true && native?.isTrusted !== true) || window.top !== window) return
       if (userActivation !== undefined && typeof userActivation.isActive === 'boolean' && userActivation.isActive !== true) { setNotice(t.gestureError); return }
-      if (!preview || preview.id !== id || submitting || (action !== 'cancel' && action !== preview.action)) return
+      if (!preview || preview.id !== id || submitting || (action !== 'cancel' && (action !== preview.action || (scope !== 'session' && scope !== 'workspace')))) return
       const frame = frameRef.current; if (!frame || !document.body) return
       pending.current = { kind: 'commit', id, frame }; setSubmitting(true); setNotice(null); setPreview(null)
       clearFrameTimer()
       frameTimer.current = setTimeout(() => { const ticket = pending.current; if (ticket === null || ticket.id !== id) return; pending.current = null; setSubmitting(false); setNotice(t.commitError) }, 15_000)
       const form = document.createElement('form'); form.method = 'POST'; form.target = frameName; form.action = '/dsh-session-guard/commit'
       const fields: [string, string][] = [['id', id], ['challenge', preview.challenge], ['action', action]]
+      if (action !== 'cancel' && scope !== undefined) fields.push(['scope', scope])
       for (const [name, value] of fields) { const input = document.createElement('input'); input.type = 'hidden'; input.name = name; input.value = value; form.append(input) }
       try { document.body.append(form); form.submit() } catch { pending.current = null; clearFrameTimer(); setSubmitting(false); setNotice(t.commitError) } finally { form.remove() }
     }
@@ -1150,6 +1159,7 @@ export function guardClient(load: (id: string) => unknown): {
       visible && shownStatus?.state === 'trusted' && !activePreview && details ? h('div', { style: css.panel },
         h('div', { style: css.title }, t.effective),
         h('div', { style: css.mono }, t.revision + String(details.trustRevision)),
+        h('div', { style: css.mono }, t.trustScope + (details.scope === 'session' ? t.scopeSession : t.scopeWorkspace)),
         h('pre', { style: css.pre, tabIndex: 0, 'aria-label': t.effective }, details.preview),
       ) : null,
       visible && officer !== null && editor === null ? h('div', { style: css.panel, 'aria-label': t.officerTitle },
@@ -1214,7 +1224,11 @@ export function guardClient(load: (id: string) => unknown): {
         activePreview.preview ? h('pre', { style: css.pre, tabIndex: 0, 'aria-label': t.preview }, activePreview.preview) : null,
         activePreview.digest ? h('div', { style: css.mono }, t.digest + activePreview.digest) : null,
         isReload && activePreview.previous ? h('div', { style: css.mono }, t.previous + activePreview.previous) : null,
-        h('div', { style: css.actions }, button(isReload ? t.reload : t.confirm, event => submit(event, isReload ? 'reload' : 'enable'), submitting), button(t.cancel, event => submit(event, 'cancel'), submitting)),
+        h('div', { style: css.muted }, t.scopeNote),
+        h('div', { style: css.actions },
+          button(isReload ? t.sessionReload : t.sessionEnable, event => submit(event, isReload ? 'reload' : 'enable', 'session'), submitting),
+          button(isReload ? t.workspaceReload : t.workspaceEnable, event => submit(event, isReload ? 'reload' : 'enable', 'workspace'), submitting),
+          button(t.cancel, event => submit(event, 'cancel'), submitting)),
       ) : null,
     )
   }

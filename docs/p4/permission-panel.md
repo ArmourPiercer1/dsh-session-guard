@@ -1,4 +1,4 @@
-# P4 普通会话权限面板（P4a 已合入，P4b 进行中）
+# P4 普通会话权限面板（P4a/P4b 已合入；信任作用域已实现；产品残余仍开放）
 
 P4 目标：在 C 与 P2 已验收的基础上接入右侧「会话权限控制」面板、配置差异确认与持久修改；先完成用户审批，再接入 Officer 进度与接管；配置保存使用预期版本，冲突时重新确认。P4a 权限详情/面板增量为 PR #10（merge `16f11e8`）已合入 main；P4b 继续完整 P4，尚未完成。
 
@@ -22,6 +22,15 @@ P4 目标：在 C 与 P2 已验收的基础上接入右侧「会话权限控制�
 
 F4/F6 补测（2026-12-30）：`tests/p4/routes.test.mjs` 已覆盖 fake-host 路由的缺人类 peer、无 deviceHub、错误 origin/site、GET、多余/缺少字段、trusted 状态下 details 不可用不泄露 preview/digest、details 不改变 pending 且 commit 仍须原 peer/page、policy-save 隐藏 iframe navigation 和精确表单键。真实浏览器中的 200-unavailable UI 轮询呈现仍待补测。
 
+## 信任作用域（仅本会话 / 保存到工作区）
+
+- `createGuardTrust` 的人工确认现在必须显式选择 `session` 或 `workspace`。`session` 只存在于当前 Guard 激活的内存中，不写入 SQLite 信任表，其他会话/重启后的激活不会继承；`workspace` 才写入原有的 `(user, root, preset)` 信任行，按既有语义供本工作区其他 Guard 会话使用。
+- 会话作用域处于活跃状态时再次请求变更会给出新的挑战，让人类重新确认或升级为工作区信任；预览和取消保留原有 session 信任，不会静默写入磁盘，也不会被状态轮询清掉预览。若同一配置的 workspace 信任已经存在，或同一配置的 workspace 信任在等待确认期间由其他会话建立，显式选择 workspace 会采用该现行信任而不递增其 revision，避免无故使其他会话重新确认。session scope 的 `trustRevision` 是实例内计数，不是工作区 SQLite revision，两者不做数值比较。策略文件内容/身份变化仍立即使该激活失效。会话作用域不改变策略文件本身仍是工作区共享文件这一事实。
+- `/dsh-session-guard/commit` 的启用/重新加载必须带 `scope=session|workspace`；缺失或无关值返回 `invalid`，取消操作不需要 scope。`/dsh-session-guard/details` 返回当前 `scope`。
+- 面板在确认预览中显示“仅本会话”与“保存到工作区”两个按钮和范围说明；受信任状态显示当前信任范围。共享工作区范围警告仍保留，用于说明保存策略文件会影响本工作区。
+- 验证：`npm run p1:unit`（5 项）覆盖会话作用域不写信任表、同一用户/工作区/会话的另一激活不继承、只有显式 `workspace` 才持久化、预览/取消保留 live session、显式晋升采用已现行 workspace 行及等待期间竞态采用；`npm run p4:unit` 验证缺 scope 的 commit 被拒绝并核对传给 activation 的 scope；`npm run p1:ordinary`（**68 项**）真实 Firefox 首次以“仅本会话”信任，验证 Trusted 后更改权限的预览在 1.5s 轮询后仍保留、取消保留 session 信任、显式晋升到 workspace，再在保存策略后以“保存到工作区”重新确认；`npm run p4:workspace:p0` 真实宿主验证同 root 第二会话不继承第一会话的 session-scope 信任，显式 workspace 确认后才共享；P2 service 26 项、P2 gate 31 项和 P5 managed 回归通过。
+- **仍有残余**：H5（Officer `officerAsk` 仍是静态 profile 配置，未迁入策略/信任预览，读取范围未按 effect 缩小）；H3 自动 ask 真实撤权/父 dispose 负例、设置持久化/队列、跨进程写锁/TOCTOU 硬化、双面板一致性、最终完整 P4 独立审查。不能据此宣称 P4 完整完成。
+
 ## P4b 策略读取、候选预检与 CAS 保存（进行中）
 
 - `readConfigCandidate` 是纯候选解析器：校验工作区、策略语法和可表示性，使用 `pending:<digest>` 虚拟 sourceId；不写盘、不进入 trust store。即使 `.dsh-guard/policy.yaml` 不存在也可校验候选。
@@ -35,7 +44,7 @@ F4/F6 补测（2026-12-30）：`tests/p4/routes.test.mjs` 已覆盖 fake-host �
 - 产品面板编辑 UI 同时注册在既有 `conversation.input.dock` 和右侧栏：
   - 受信/暂停/待确认等可见状态提供「编辑权限策略」；读取 `/policy` 后显示 textarea，文件缺失时载入最小权限模板并支持从面板创建初始策略；`/policy` 同时返回同 workspace 的 Guard 会话列表，编辑器显示共享工作区信任范围警告与受影响会话 ID；
   - 「预览更改」调用 `/policy-candidate`，在编辑器内展示候选生效权限和逐行 raw YAML diff；任何编辑会清除旧 challenge；
-  - 「保存策略」在受信点击 handler 内直接把 challenge 提交到隐藏 iframe（navigation/用户手势），不做异步后再 submit；普通 fetch 保存会被拒；保存成功后界面回到待确认，不自动信任，用户需再次 Review/Reload 并确认；
+  - 「保存策略」在受信点击 handler 内直接把 challenge 提交到隐藏 iframe（navigation/用户手势），不做异步后再 submit；普通 fetch 保存会被拒；保存不会自动信任，配置或来源实际变化时界面回到待确认，用户需再次 Review/Reload 并确认（同内容且来源未变时既有信任可保留）；
   - 保存失败（stale/invalid/unavailable）显示提示，stale 关闭编辑器，用户必须重新加载/预览；
   - 取消编辑不保存；页面 error / busy 状态与 aria-busy 更新；缺少 userActivation 时给出提示而不是静默失败；隐藏 iframe 导航有 15s 超时复位；保存 saved/stale 清空旧 details；异步 policy/candidate 读回带 sessionRef 防跨会话串写。
 ### 自动 Ask → Officer
@@ -54,12 +63,12 @@ F4/F6 补测（2026-12-30）：`tests/p4/routes.test.mjs` 已覆盖 fake-host �
 - 独立审查 `.artifacts/research/review-p4b.md`（候选基础）残余 Blocker 0；新增 save 的审查 `.artifacts/research/review-p4b-save.md` 结论残余 Blocker 0但列出 NH1/NH2/NH3：
   - NH1 已修：save 改为 navigation/隐藏 iframe 手势，P1 加普通 fetch 403 和 iframe 成功保存断言；
   - NH2 代码已修：save 成功后调用端内 workspace invalidation，并清理同 root 其他会话的 route pending/records、取消旧 trust pending；真实双会话/长运行 PTY 回归已由 `tests/p4/workspace-revoke.mjs` 覆盖；不同 workspace/fake-host spy 仍待补；
-  - NH3 未解决：trust store 仍按 `(user, root, preset)` 全局，工作区保存/确认后的新会话会继承新配置；当前实现和文档不得宣称已满足“其他会话未经确认不自动扩权”，也不实现本会话作用域。
+  - NH3 已在本作用域增量实现：新确认必须显式选择 session/workspace；workspace 按原有 `(user, root, preset)` 共享，其他会话继承；session 只在当前激活内生效；预览/取消保留原有 session 信任，workspace 行存在时也要求人类显式选择，显式晋升且配置相同不会递增 trust revision。仍需保留“共享工作区范围”提示，不能宣称 session 是持久化隔离。
   - 其他审查项：CAS 写路径仍为同步 CAS+rename，无跨进程锁/目录 fd 相对写，属于后续硬化；save 写失败/写后读回失败仍 cancel 并报告 unavailable；token ticket 的 digest 未使用；无目录 fsync；这些留待 UI 前/后继续处理。NH2 复审补充的测试中同 root 双会话与长运行 PTY 已补；旧 pending、不同 workspace、fake-host spy 尚未补；跨进程/另一 DSH 实例不覆盖。`makeKey` 也拒绝 pending sourceId。
 
 ### P4b 编辑器 UI 独立审查
 
-`.artifacts/research/review-p4b-ui.md`：残余 Blocker 0，无自动信任、静默扩权、模型可达写策略、XSS/注入或凭据泄露；编辑器/旧按钮不残留。H1（共享工作区信任与产品承诺）仍是已知 NH3，本次加入共享工作区范围警告和受影响 Guard 会话列表作为缓解，未实现本会话作用域；H2 文档一致性已随本节和“尚未完成”清单修正；M1（手势特性提示）、M2（iframe timeout）、M3（保存后清 details）、M5（sessionRef 防串会话）已修；M4/M6/M7 部分保留；跨会话/PTY 回归已由 `tests/p4/workspace-revoke.mjs` 覆盖。
+`.artifacts/research/review-p4b-ui.md`：残余 Blocker 0，无自动信任、静默扩权、模型可达写策略、XSS/注入或凭据泄露；编辑器/旧按钮不残留。H1（共享工作区信任与产品承诺）现在通过显式 session/workspace 选择和共享范围警告处理，会话作用域不等于持久隔离；H2 文档一致性已随本节和“尚未完成”清单修正；M1（手势特性提示）、M2（iframe timeout）、M3（保存后清 details）、M5（sessionRef 防串会话）已修；M4/M6/M7 部分保留；跨会话/PTY 回归已由 `tests/p4/workspace-revoke.mjs` 覆盖。
 
 ### P4b 人工 Officer UI 独立审查
 
@@ -83,14 +92,14 @@ F4/F6 补测（2026-12-30）：`tests/p4/routes.test.mjs` 已覆盖 fake-host �
 
 ## 审查指出的 P4 High 设计前置项（尚未实现）
 
-1. 信任作用域：当前 `(user, root, preset)` 全局行使同工作区新会话可自动继承确认。P4 需要明确“仅本会话”与“保存到工作区”的信任/生效边界，避免其他会话未经确认扩权；最小方案是 per-activation 内存会话记录 + workspace 持久行 + 显式 scope，如需持久会话/审计则升级 trust schema 与迁移。
+1. 信任作用域：已实现 per-activation 内存 session scope + `(user, root, preset)` workspace 持久行 + 显式 scope；`session` 不落盘、不跨激活继承，`workspace` 仍共享。持久会话/跨重启审计未实现，不作为本增量承诺。
 2. 候选预检/写入：P4b 已有候选预检、内容 CAS、一次性 token、source 形状检查、符号链接安全写，以及产品 UI 的预览/逐行 diff/明确保存/初始创建/重信任真实 Firefox 流程；仍需最终独立审查与 cross-process/TOCTOU 硬化。previewDigest 绑定 sourceId，写入后必变，不能拿旧 challenge 做“写入即确认”。
 3. ask→Officer 接线：P4b 已通过 Guard 配置 `officerAsk`、dsh-adapter 的 askOfficer 回调和共享 `officer-hub` 实现自动 ask 委托；配置目前是静态 profile 设置，无 UI 持久化/队列；需要评审 envelope 和自动失败回退的完整真实宿主负例。非委托/回退仍保留宿主 Approval 卡片。
 
 ## 尚未完成
 
 - 右侧栏/输入 dock 双面板共享会话状态的一致性与 O(n) 轮询去重（两者同时打开时可能各自请求/各自 notice）；P1 已打开右侧栏但未做双面板操作一致性测试。
-- 信任作用域：仅本会话与保存到工作区的区分；当前仅有共享工作区范围警告/受影响会话列表，同 root 其他/新会话仍可能继承已确认工作区策略；需要 scope 决策和测试。
+- 信任作用域：仅本会话与保存到工作区的显式区分已实现并验证；持久化信任仍按共享工作区范围生效，这是产品明确的 workspace scope，不再宣称未实现本会话作用域。
 - 工作区级保存重启后的行为；同 root 第二会话/长运行 PTY 自动撤权已由真实宿主回归覆盖（`tests/p4/workspace-revoke.mjs`，CI `p4-workspace`）。
 - P2 ask 自动路由已通过 `officerAsk` 静态 profile 配置和共享 hub 实现；仍需面板设置持久化、按 effect/更细粒度配置、队列、跨进程 registry、以及完整自动 ask 失败/超时/取消回退的负例真实宿主测试。人工 Officer 审查/进度/接管 UI 仍为 advisory。
 - 编辑 UI/范围警告/手势超时修复与人工 Officer UI 的复审（review-p4b-officer.md 残余 Blocker 0；H2 advisory 已修；M1/M3/M5 已修；M2/M4/M6/M7 等记录）；新增自动 ask 引擎/配置/SHARED hub 尚未独立复审；Officer 设置持久化未实现；当前未完成 P4。

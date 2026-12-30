@@ -58,7 +58,7 @@ Team 的成员 Agent 通过 `packages/runtime/src/composition/agents.ts` 的 `st
 - 采用方案 A：受管协作集先接状态、消息、派工、汇报、结果收取等经效果检查的协作操作；既有 Team 模式保留 `team_shell_ask`；受管模式禁用该工具，后续单独迁移一次性 shell/审批目标/wait_agent 唤醒。需要 limits 或 consumer approval 而当前无法表达时明确拒绝，不能放宽。
 - 接受固定协作目录并按宿主 Agent 对象解析成员；生产映射校验 session、实例、团队/成员、代际和当前角色权限；缺失/过期/归属不一致拒绝，不从模型参数取身份，副作用前复核。
 - Team 新建团队时显式选择强化模式，开发初期入口默认关闭；模式持久化；关闭开关/卸载/版本不符不能退回普通会话；使用 Guard managed preset 和 setup 绑定，禁止并挂 Team reader/执行层；启动、恢复、重载先封闭。Team 强制有限 TTL、续期、卸载释放集合；资源 revoke 后按协议 close，单纯资源撤权不删除协作资格。
-- 恢复必须由用户进入 Guard preview/commit；Team 面板显示等待验证/失联/不兼容原因，不代调或后台自动恢复；NH3 保留为独立 P4 增量并提示当前共享工作区信任范围。
+- 恢复必须由用户进入 Guard preview/commit；Team 面板显示等待验证/失联/不兼容原因，不代调或后台自动恢复；NH3 信任作用域已作为独立 P4 增量实现（session 仅当前激活，workspace 仍共享），Team 仍需提示共享范围。
 - 验收顺序：固定 Guard tarball、真实 DSH、真实 Team runtime/store、模拟模型，完成 Leader+Member 的派工/反馈/结果/受控读；覆盖角色差异、错误归属、旧代际、同名替换、加载顺序、停用/重启、TTL、在途撤权、普通 Guard 与既有 Team 回归。完整 Web/审批/长任务后续验收。
 
 原待裁决文本保留如下供追溯：
@@ -66,11 +66,11 @@ Team 的成员 Agent 通过 `packages/runtime/src/composition/agents.ts` 的 `st
 - A 或 B（Team shell 审批/Guard consumer approval 边界），以及 P5.2 是否允许先按 A 以“Team shell 仍仅原生模式”验收；
 - 是否接受 Team 将协作工具重构为固定目录并按 Agent 解析 operations；
 - 成员受管模式的 feature flag/UI 入口与“资源恢复需人工验证”的呈现方式；
-- 是否要求 P5.2 同时实现本会话信任作用域（P4 NH3）或把它留到独立 P4 增量；
+- ~~是否要求 P5.2 同时实现本会话信任作用域（P4 NH3）或把它留到独立 P4 增量~~：用户裁决留独立 P4，现已在 Guard P4 实现；Team 仍需提示共享工作区范围；
 - P5.2 真实 Team 接入的验收是否需要完整 Web/Team UI，还是先用固定宿主 + 真实 Team runtime/store 的集成测试。
 
 ## 5. 验证状态
 
 - P5.1 已完成本地和 CI 真实宿主验证（PR #19/#20；`p5:unit` 14 项；真实宿主 CI job `p5-managed`）。
-- P4 NH2 同 root 双会话与长运行 PTY 回归已补（PR #21；`p4-workspace` CI job）；NH3/H5 仍开放。
+- P4 NH2 同 root 双会话与长运行 PTY 回归已补（PR #21；`p4-workspace` CI job）；NH3 信任作用域已实现（session/workspace 显式选择）；H5 等残余仍开放。
 - P5.2 没有代码改动，也没有宣称 Team 审批、成员资格传递或双装验收完成。

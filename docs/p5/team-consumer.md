@@ -64,4 +64,4 @@ PoC 分支 `poc/p5-dual-provider`（提交 `001d9f3`，未合 main）、报告 `
 - 失联只能通过 `release`/TTL 缓解；精确检测、远程认证和跨重启审批/租约恢复不在当前切片。
 - P5 的 PR 必须分别到 Guard 与 Team 仓，且不得由 Guard 导入 Team 源码或 Team DB。Team 测试仅以固定 Guard 构建 tarball 为输入。
 
-P4b 已合入但 P4 仍有 NH3/H5 等产品残余，不能据本文宣称 P4 或 P5/P6 完成。
+P4b 已合入；NH3 信任作用域（session/workspace 显式选择）已在独立 P4 增量实现，但 H5（Officer 配置范围/信任可见性）等残余仍在，不能据本文宣称 P4 或 P5/P6 完成。

@@ -14,20 +14,45 @@ const { ctx, routes, origin } = await mountHost(world, preset)
 try {
   const a = (await createAgent(ctx, world, preset)).agent
   const b = (await createAgent(ctx, world, preset)).agent
-  async function ensureTrust(agent) {
+  async function preview(agent) {
     const human = peer()
-    const preview = await routeRequest(routes, origin, '/dsh-session-guard/preview', { id: agent.session.id }, { peer: human })
-    assert.equal(preview.status, 200, JSON.stringify(preview.body))
-    if (preview.body.outcome === 'trusted') return
-    assert.equal(preview.body.outcome, 'preview', JSON.stringify(preview.body))
-    const commit = await routeRequest(routes, origin, '/dsh-session-guard/commit', {
-      id: agent.session.id, challenge: preview.body.challenge, action: preview.body.action,
-    }, { navigation: true, peer: human })
-    assert.equal(commit.status, 200, JSON.stringify(commit.body))
-    assert.equal(commit.body.outcome, 'enabled', JSON.stringify(commit.body))
+    const result = await routeRequest(routes, origin, '/dsh-session-guard/preview', { id: agent.session.id }, { peer: human })
+    assert.equal(result.status, 200, JSON.stringify(result.body))
+    return { human, body: result.body }
   }
-  await ensureTrust(a)
-  await ensureTrust(b)
+  async function commit(agent, human, prepared, scope) {
+    const result = await routeRequest(routes, origin, '/dsh-session-guard/commit', {
+      id: agent.session.id, challenge: prepared.challenge, action: prepared.action, scope,
+    }, { navigation: true, peer: human })
+    assert.equal(result.status, 200, JSON.stringify(result.body))
+    assert.equal(result.body.scope, scope)
+    return result.body
+  }
+  const aStart = await preview(a)
+  assert.equal(aStart.body.outcome, 'preview')
+  const aSession = await commit(a, aStart.human, aStart.body, 'session')
+  assert.equal(aSession.outcome, 'enabled')
+  const sessionDetails = await routeRequest(routes, origin, '/dsh-session-guard/details', { id: a.session.id }, { peer: peer() })
+  assert.equal(sessionDetails.status, 200, JSON.stringify(sessionDetails.body))
+  assert.equal(sessionDetails.body.outcome, 'details')
+  assert.equal(sessionDetails.body.scope, 'session', 'a session-only confirmation is visible as such')
+
+  // B confirms workspace trust. A is still session-scoped and must be asked
+  // again rather than silently adopting the new workspace row.
+  const bStart = await preview(b)
+  assert.equal(bStart.body.outcome, 'preview', 'a session-only confirmation must not trust the other workspace session')
+  const bWorkspace = await commit(b, bStart.human, bStart.body, 'workspace')
+  assert.equal(bWorkspace.outcome, 'enabled')
+  const aStillSession = await routeRequest(routes, origin, '/dsh-session-guard/details', { id: a.session.id }, { peer: peer() })
+  assert.equal(aStillSession.body.scope, 'session')
+  const aReview = await preview(a)
+  assert.equal(aReview.body.outcome, 'preview', 'existing workspace trust must not silently promote a live session scope')
+  assert.equal(aReview.body.action, 'reload')
+  const aWorkspace = await commit(a, aReview.human, aReview.body, 'workspace')
+  assert.equal(aWorkspace.outcome, 'reloaded')
+  assert.equal(aWorkspace.scope, 'workspace')
+  console.log('PASS session-only trust is isolated and is not silently promoted by workspace trust')
+
   for (const agent of [a, b]) {
     const lease = await ctx.sessionGuard.establish({
       sessionId: agent.session.id, consumer: 'p4-scope-test', tools: ['read', 'bash'],

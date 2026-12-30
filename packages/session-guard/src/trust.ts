@@ -6,6 +6,8 @@ import { randomBytes } from "node:crypto"
 import type { GuardConfig } from "./config.ts"
 import { previewConfig, type SandboxAvailability } from "./preview.ts"
 
+export type TrustScope = 'session' | 'workspace'
+
 export type Challenge = Readonly<{
   token: string
   preview: string
@@ -15,22 +17,24 @@ export type Challenge = Readonly<{
 
 export function createGuardTrust(home: string, read: () => GuardConfig, stop: () => void, userId: string, sandbox?: () => SandboxAvailability): Readonly<{
   begin(): Challenge | undefined
-  confirm(challenge: Challenge): void
+  confirm(challenge: Challenge, scope: TrustScope): void
   cancel(): void
+  cancelPending(): void
   current(): GuardConfig
-  details(): Readonly<{ trustRevision: number; preview: string; digest: string }>
+  details(): Readonly<{ trustRevision: number; preview: string; digest: string; scope: TrustScope }>
   bind<Args extends unknown[], Result>(call: (...args: Args) => Result): (...args: Args) => Result
   close(): void
 }> {
   type Binding = Readonly<{ user: string; workspace: string; rootId: string; sourceId: string; source: string; host: string; session: string; generation: number; revision: number; configDigest: string; previewDigest: string }>
-  type Pending = Readonly<{ challenge: Challenge; binding: Binding; revision: number }>
-  type Active = Readonly<{ config: GuardConfig; binding: Binding; revision: number }>
+  type Pending = Readonly<{ challenge: Challenge; binding: Binding; revision: number; keepSession: boolean }>
+  type Active = Readonly<{ config: GuardConfig; binding: Binding; revision: number; scope: TrustScope }>
   type Fresh = Readonly<{ config: GuardConfig; preview: Readonly<{ text: string; digest: string }>; binding: Binding }>
   type Inspected = Readonly<{ revision: number; trusted: boolean }>
   const store = createTrustStore(home, userId)
   const maxAgeMs = 300_000
   let active: Active | undefined
   let pending: Pending | undefined
+  let sessionRevision = 0
   let closed = false
   let busy = false
   let failure: Readonly<{ error: unknown }> | undefined
@@ -61,50 +65,75 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
     try { next = fresh() } catch (error) { if (active !== undefined) return suspend(error); throw error }
     let state: Inspected
     try { state = store.inspect(next.config, next.binding.previewDigest) } catch (error) { if (active !== undefined) return suspend(error); throw error }
+    // A live session-scoped trust is preserved while a review challenge is
+    // pending, so a preview or cancel never silently drops the current trust.
+    // A matching workspace trust row is still not adopted without the human
+    // choosing it here; that avoids a silent scope upgrade.
+    const keepSession = active?.scope === 'session' && same(active.binding, next.binding)
     if (state.trusted) {
-      if (active !== undefined && same(active.binding, next.binding) && active.revision === state.revision) return undefined
-      stopActive()
-      active = Object.freeze({ config: next.config, binding: next.binding, revision: state.revision })
-      return undefined
+      if (active?.scope === 'workspace' && same(active.binding, next.binding) && active.revision === state.revision) return undefined
+      if (!keepSession) {
+        if (active !== undefined) stopActive()
+        active = Object.freeze({ config: next.config, binding: next.binding, revision: state.revision, scope: 'workspace' })
+        return undefined
+      }
     }
-    if (active !== undefined) stopActive()
+    if (active !== undefined && !keepSession) stopActive()
     const challenge: Challenge = Object.freeze({
       token: randomBytes(32).toString("hex"), preview: next.preview.text, digest: next.preview.digest,
       expires: Date.now() + maxAgeMs,
     })
-    pending = Object.freeze({ challenge, binding: next.binding, revision: state.revision })
+    pending = Object.freeze({ challenge, binding: next.binding, revision: state.revision, keepSession })
     return challenge
   }
-  const confirmNow = (challenge: Challenge): void => {
+  const confirmNow = (challenge: Challenge, scope: TrustScope): void => {
+    if (scope !== 'session' && scope !== 'workspace') throw new Error('guard trust scope must be session or workspace')
     const entry = pending
     if (entry === undefined || entry.challenge !== challenge) throw new Error("guard confirmation challenge is invalid or already used")
     pending = undefined
     if (Date.now() >= challenge.expires) throw new Error("guard confirmation challenge has expired")
     const next = fresh()
     if (!same(entry.binding, next.binding)) throw new Error("guard configuration or effective preview changed; begin a new confirmation")
-    const revision = store.approve(next.config, next.binding.previewDigest, entry.revision)
-    if (!Number.isSafeInteger(revision) || revision !== entry.revision + 1) throw new Error("trust store did not apply the expected revision")
-    active = Object.freeze({ config: next.config, binding: next.binding, revision })
+    if (scope === 'workspace') {
+      const known = store.inspect(next.config, next.binding.previewDigest)
+      if (known.trusted && (entry.keepSession || known.revision === entry.revision)) {
+        // The same workspace trust was already current when this challenge was
+        // issued. A human who explicitly chooses workspace adopts it without
+        // bumping the store revision and suspending other sessions.
+        active = Object.freeze({ config: next.config, binding: next.binding, revision: known.revision, scope })
+      } else {
+        const revision = store.approve(next.config, next.binding.previewDigest, entry.revision)
+        if (!Number.isSafeInteger(revision) || revision !== entry.revision + 1) throw new Error("trust store did not apply the expected revision")
+        active = Object.freeze({ config: next.config, binding: next.binding, revision, scope })
+      }
+    } else {
+      sessionRevision += 1
+      active = Object.freeze({ config: next.config, binding: next.binding, revision: sessionRevision, scope })
+    }
   }
   const cancelNow = (): void => { stopActive() }
+  const cancelPendingNow = (): void => { pending = undefined }
   const currentNow = (): GuardConfig => {
     const running = active
     if (running === undefined) throw new Error("guard session is not active; begin an explicit reload")
     let next: Fresh
     try { next = fresh() } catch (error) { return suspend(error) }
     if (!same(running.binding, next.binding)) return suspend(new Error("guard session identity or configuration changed; reload required"))
+    // Session scope is deliberately in-memory only. It is not invalidated by
+    // unrelated workspace trust revisions, and it never creates a trust row.
+    if (running.scope === 'session') return running.config
     let state: Inspected
     try { state = store.inspect(next.config, next.binding.previewDigest) } catch (error) { return suspend(error) }
     if (!state.trusted) return suspend(new Error("guard configuration is no longer trusted; reload required"))
     if (state.revision !== running.revision) return suspend(new Error("guard trust revision changed; reload required"))
     return running.config
   }
-  const detailsNow = (): Readonly<{ trustRevision: number; preview: string; digest: string }> => {
+  const detailsNow = (): Readonly<{ trustRevision: number; preview: string; digest: string; scope: TrustScope }> => {
     currentNow()
     const running = active
     if (running === undefined) throw new Error('guard session is not active; begin an explicit reload')
     const preview = previewConfig(running.config, sandbox?.())
-    return Object.freeze({ trustRevision: running.revision, preview: preview.text, digest: running.binding.previewDigest })
+    return Object.freeze({ trustRevision: running.revision, preview: preview.text, digest: running.binding.previewDigest, scope: running.scope })
   }
   const closeNow = (): void => {
     if (closed) return
@@ -122,8 +151,9 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
   }
   return Object.freeze({
     begin: () => run(beginNow),
-    confirm: (challenge: Challenge) => run(() => confirmNow(challenge)),
+    confirm: (challenge: Challenge, scope: TrustScope) => run(() => confirmNow(challenge, scope)),
     cancel: () => run(cancelNow),
+    cancelPending: () => run(cancelPendingNow),
     current: () => run(currentNow),
     details: () => run(detailsNow),
     // Capture one activation. A stale callback must not stop or borrow a later session.

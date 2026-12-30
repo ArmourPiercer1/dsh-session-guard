@@ -288,13 +288,6 @@ tools:
   const sessionAfterCancel = page.getByText(/Trust scope: this session only|信任范围：仅本会话/i).first()
   await sessionAfterCancel.waitFor({ state: 'visible', timeout: 10_000 })
   check('p1-session-cancel-keeps-trust', await sessionAfterCancel.isVisible(), 'cancel restores the previous session-scoped trust')
-  await changePermissions.click()
-  await liveWorkspaceButton.waitFor({ state: 'visible', timeout: 10_000 })
-  await liveWorkspaceButton.click()
-  await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
-  const workspaceAfterPromotion = page.getByText(/Trust scope: (?:saved to workspace|workspace)|信任范围：(?:保存到工作区|工作区)/i).first()
-  await workspaceAfterPromotion.waitFor({ state: 'visible', timeout: 15_000 })
-  check('p1-session-promotes-to-workspace', await workspaceAfterPromotion.isVisible(), 'an explicit workspace choice promotes the live session trust')
   const origin = new URL(web.launchUrl).origin
   const noCookie = await fetch(origin + '/dsh-session-guard/details', {
     method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'id=' + encodeURIComponent('session-unknown'),
@@ -446,7 +439,7 @@ tools:
   await page.getByText(/^(Changed|已更改)$/).first().waitFor({ state: 'visible', timeout: 12_000 })
   check('p1-policy-editor-requires-trust', true, 'save does not auto-trust; the changed state is shown')
   await page.getByRole('button', { name: /Review permissions|查看权限/i }).first().click()
-  const reloadConfirm = page.getByRole('button', { name: /Save to workspace and (?:reload|enable)|保存到工作区并(?:重新加载|启用)/i }).first()
+  const reloadConfirm = page.getByRole('button', { name: /This session only|仅本会话/i }).first()
   await reloadConfirm.waitFor({ state: 'visible', timeout: 10_000 })
   await reloadConfirm.click()
   await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
@@ -587,11 +580,19 @@ tools:
   check('p1-policy-create-saved', existsSync(policyFile) && readFileSync(policyFile, 'utf8') === initialTemplate
     && (statSync(controlDir).mode & 0o777) === 0o700 && (statSync(policyFile).mode & 0o777) === 0o600, 'product editor created the initial policy file with private modes')
   await page.getByRole('button', { name: /Review permissions|查看权限/i }).first().click()
-  const createConfirm = page.getByRole('button', { name: /Save to workspace and (?:reload|enable)|保存到工作区并(?:重新加载|启用)/i }).first()
+  const createConfirm = page.getByRole('button', { name: /This session only|仅本会话/i }).first()
   await createConfirm.waitFor({ state: 'visible', timeout: 10_000 })
   await createConfirm.click()
   await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
   check('p1-policy-create-trusted', true, 'initial policy required and completed refresh confirmation')
+  await page.getByRole('button', { name: /Change permissions|更改权限/i }).first().click()
+  const promoteAfterCreate = page.getByRole('button', { name: /Save to workspace and (?:enable|reload)|保存到工作区并(?:启用|重新加载)/i }).first()
+  await promoteAfterCreate.waitFor({ state: 'visible', timeout: 10_000 })
+  await promoteAfterCreate.click()
+  await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
+  const workspaceAfterCreate = page.getByText(/Trust scope: (?:saved to workspace|workspace)|信任范围：(?:保存到工作区|工作区)/i).first()
+  await workspaceAfterCreate.waitFor({ state: 'visible', timeout: 15_000 })
+  check('p1-session-promotes-to-workspace', await workspaceAfterCreate.isVisible(), 'an explicit workspace choice promotes the live session trust')
   const ensureGuardSidebar = async () => {
     const visible = async () => await page.locator('[data-dsh-session-guard-sidebar]').isVisible().catch(() => false)
     if (await visible()) return true

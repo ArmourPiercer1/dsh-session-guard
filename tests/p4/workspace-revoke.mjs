@@ -2,7 +2,7 @@
 // session in the same workspace and terminates a long-running bash PTY.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { callTool, createAgent, mountHost, newHome, peer, routeRequest } from '../p5/scoped-root/host.mjs'
 
@@ -104,6 +104,30 @@ try {
     assert.equal(denied.isError, true, 'both same-workspace sessions lose execution after policy change')
   }
   console.log('PASS workspace policy change revokes both same-root sessions and their long-running bash PTY')
+
+  // H-1: a reload/new activation must not auto-fallback and widen read after a
+  // workspace policy was confirmed. First make the current policy the verified
+  // workspace state, then make selection ambiguous and finally missing.
+  const refreshed = await preview(b)
+  if (refreshed.body.outcome === 'preview') {
+    const confirmed = await commit(b, refreshed.human, refreshed.body, 'workspace')
+    assert.equal(confirmed.scope, 'workspace', 'workspace trust row remains current after refresh')
+  } else {
+    assert.equal(refreshed.body.outcome, 'trusted', JSON.stringify(refreshed.body))
+  }
+  writeFileSync(join(cwd, '.dsh-guard', 'strict.yaml'), 'version: 1\ntools: {}\n')
+  const ambiguous = (await createAgent(ctx, world, preset)).agent
+  const ambiguousStatus = await routeRequest(routes, origin, '/dsh-session-guard/status', { id: ambiguous.session.id }, { peer: peer() })
+  assert.equal(ambiguousStatus.status, 200, JSON.stringify(ambiguousStatus.body))
+  assert.equal(ambiguousStatus.body.state, 'paused', JSON.stringify(ambiguousStatus.body))
+  assert.match(ambiguousStatus.body.reason ?? '', /configuration changed after a confirmed policy/i)
+  rmSync(join(cwd, '.dsh-guard'), { recursive: true, force: true })
+  const missing = (await createAgent(ctx, world, preset)).agent
+  const missingStatus = await routeRequest(routes, origin, '/dsh-session-guard/status', { id: missing.session.id }, { peer: peer() })
+  assert.equal(missingStatus.status, 200, JSON.stringify(missingStatus.body))
+  assert.equal(missingStatus.body.state, 'paused', JSON.stringify(missingStatus.body))
+  assert.match(missingStatus.body.reason ?? '', /configuration changed after a confirmed policy/i)
+  console.log('PASS a reload after workspace trust pauses on ambiguous or missing policy instead of auto-fallback')
 } finally {
   await ctx.fiber.dispose()
 }

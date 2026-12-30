@@ -320,3 +320,218 @@ test('collaboration set release while bind mount is in flight cannot strand an a
     h.dispose()
   }
 })
+
+
+test('managed generation cannot change through update and released generations cannot be reused', async () => {
+  const h = environment()
+  try {
+    const reg = await register(h.service)
+    assert.equal(reg.ok, true)
+    const first = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 1, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a',
+      role: 'member', allowedTools: ['team_status'],
+    })
+    assert.equal(first.ok, true)
+    const promote = await h.service.updateManagedSession({
+      bindingId: first.value.bindingId, expectedRevision: 1, generation: 3,
+    })
+    assert.equal(promote.ok, false)
+    assert.equal(promote.error.code, 'GENERATION_CONFLICT')
+    const same = await h.service.updateManagedSession({
+      bindingId: first.value.bindingId, expectedRevision: 1, generation: 1, role: 'lead',
+    })
+    assert.equal(same.ok, true)
+    assert.equal(same.value.generation, 1)
+    const releasedFirst = await h.service.releaseManagedSession({ bindingId: first.value.bindingId })
+    assert.equal(releasedFirst.ok, true)
+    const second = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 2, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a',
+      role: 'member', allowedTools: [],
+    })
+    assert.equal(second.ok, true)
+    assert.equal((await h.service.releaseManagedSession({ bindingId: second.value.bindingId })).ok, true)
+    for (const generation of [1, 2]) {
+      const stale = await h.service.bindManagedSession({
+        version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+        sessionId: SESSION, generation, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a',
+        role: 'member', allowedTools: [],
+      })
+      assert.equal(stale.ok, false)
+      assert.equal(stale.error.code, 'GENERATION_CONFLICT')
+    }
+    const fourth = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 4, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a',
+      role: 'member', allowedTools: [],
+    })
+    assert.equal(fourth.ok, true)
+    const released = await h.service.releaseCollaborationSet({ setId: reg.value.setId })
+    assert.equal(released.ok, true)
+    const reregistered = await register(h.service)
+    assert.equal(reregistered.ok, true)
+    const staleAfterReload = await h.service.bindManagedSession({
+      version: 1, setId: reregistered.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 3, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a',
+      role: 'member', allowedTools: [],
+    })
+    assert.equal(staleAfterReload.ok, false)
+    assert.equal(staleAfterReload.error.code, 'GENERATION_CONFLICT')
+    const fifth = await h.service.bindManagedSession({
+      version: 1, setId: reregistered.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 5, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a',
+      role: 'member', allowedTools: [],
+    })
+    assert.equal(fifth.ok, true)
+  } finally { h.dispose() }
+})
+
+test('expired managed binding still blocks its generation and requires a higher one after set reload', async () => {
+  const h = environment({ fakeClock: true })
+  try {
+    const reg = await register(h.service)
+    assert.equal(reg.ok, true)
+    const first = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 1, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a',
+      role: 'member', allowedTools: [], ttlMs: 1_000,
+    })
+    assert.equal(first.ok, true)
+    h.state.now = 1_100
+    assert.equal((await h.service.statusManagedSession({ bindingId: first.value.bindingId })).value.state, 'expired')
+    const replay = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 1, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a',
+      role: 'member', allowedTools: [],
+    })
+    assert.equal(replay.ok, false)
+    assert.equal(replay.error.code, 'GENERATION_CONFLICT')
+    const second = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 2, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a',
+      role: 'member', allowedTools: [],
+    })
+    assert.equal(second.ok, true)
+  } finally { h.dispose() }
+})
+
+test('released managed binding never exposes a successor lease and old callbacks cannot affect the successor', async () => {
+  const h = environment()
+  try {
+    const reg = await register(h.service)
+    assert.equal(reg.ok, true)
+    const first = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 1, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a',
+      role: 'member', allowedTools: ['team_status'],
+    })
+    assert.equal(first.ok, true)
+    const firstLease = await h.service.establish({ sessionId: SESSION, consumer: 'resource', tools: ['read'] })
+    assert.equal(firstLease.ok, true)
+    const releasedFirst = await h.service.releaseManagedSession({ bindingId: first.value.bindingId })
+    assert.equal(releasedFirst.ok, true)
+    assert.equal(releasedFirst.value.leaseId, undefined)
+    const second = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 2, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a',
+      role: 'member', allowedTools: ['team_status'],
+    })
+    assert.equal(second.ok, true)
+    const secondLease = await h.service.establish({ sessionId: SESSION, consumer: 'resource', tools: ['read'] })
+    assert.equal(secondLease.ok, true)
+    const staleStatus = await h.service.statusManagedSession({ bindingId: first.value.bindingId })
+    assert.equal(staleStatus.ok, true)
+    assert.equal(staleStatus.value.state, 'released')
+    assert.equal(staleStatus.value.leaseId, undefined)
+    const currentStatus = await h.service.statusManagedSession({ bindingId: second.value.bindingId })
+    assert.equal(currentStatus.ok, true)
+    assert.equal(currentStatus.value.leaseId, secondLease.value.leaseId)
+    const staleRelease = await h.service.releaseManagedSession({ bindingId: first.value.bindingId })
+    assert.equal(staleRelease.ok, true)
+    const afterStaleRelease = await h.service.statusManagedSession({ bindingId: second.value.bindingId })
+    assert.equal(afterStaleRelease.ok, true)
+    assert.equal(afterStaleRelease.value.state, 'active')
+    assert.equal((await h.service.updateManagedSession({
+      bindingId: second.value.bindingId, expectedRevision: 1, leaseId: firstLease.value.leaseId,
+    })).error?.code, 'CONFLICT')
+    assert.equal((await h.service.updateManagedSession({
+      bindingId: second.value.bindingId, expectedRevision: 1, leaseId: secondLease.value.leaseId,
+    })).ok, true)
+  } finally { h.dispose() }
+})
+
+test('collaboration tools can be removed and re-added without affecting unrelated resource reads', async () => {
+  const h = environment()
+  try {
+    const reg = await register(h.service)
+    assert.equal(reg.ok, true)
+    const bound = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 1, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a',
+      role: 'member', allowedTools: ['team_status'],
+    })
+    assert.equal(bound.ok, true)
+    const lease = await h.service.establish({ sessionId: SESSION, consumer: 'resource', tools: ['read'] })
+    assert.equal(lease.ok, true)
+    const names = () => h.state.root.getAll(h.agent).map(entry => entry.name).sort()
+    assert.deepEqual(names(), ['read', 'team_status'])
+    const added = await h.service.updateManagedSession({
+      bindingId: bound.value.bindingId, expectedRevision: 1, allowedTools: ['team_status', 'team_report'],
+    })
+    assert.equal(added.ok, true)
+    assert.deepEqual(added.value.allowedTools, ['team_report', 'team_status'])
+    assert.deepEqual(names(), ['read', 'team_report', 'team_status'])
+    assert.equal(h.state.root.get('read', h.agent), h.nativeDefinitions.get('read'))
+    const removed = await h.service.updateManagedSession({
+      bindingId: bound.value.bindingId, expectedRevision: 2, allowedTools: ['team_status'],
+    })
+    assert.equal(removed.ok, true)
+    assert.deepEqual(names(), ['read', 'team_status'])
+    assert.equal(h.teamRegistrations.has('team_report'), false)
+    assert.equal(h.state.root.get('read', h.agent), h.nativeDefinitions.get('read'))
+    const readded = await h.service.updateManagedSession({
+      bindingId: bound.value.bindingId, expectedRevision: 3, allowedTools: ['team_status', 'team_report'],
+    })
+    assert.equal(readded.ok, true)
+    assert.deepEqual(readded.value.allowedTools, ['team_report', 'team_status'])
+    assert.equal(h.teamRegistrations.has('team_report'), true)
+    assert.deepEqual(names(), ['read', 'team_report', 'team_status'])
+    assert.equal(h.state.root.get('team_report', h.agent), h.teamRegistrations.get('team_report'))
+    assert.equal(h.state.root.get('read', h.agent), h.nativeDefinitions.get('read'))
+  } finally { h.dispose() }
+})
+
+
+test('failed collaboration update rolls back new registrations and leaves the old snapshot intact', async () => {
+  const h = environment()
+  try {
+    const reg = await register(h.service)
+    assert.equal(reg.ok, true)
+    const bound = await h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 1, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a',
+      role: 'member', allowedTools: ['team_status'],
+    })
+    assert.equal(bound.ok, true)
+    const lease = await h.service.establish({ sessionId: SESSION, consumer: 'resource', tools: ['read'] })
+    assert.equal(lease.ok, true)
+    const removeCollision = h.agent.ctx.tools.register(tool('team_report'))
+    const failed = await h.service.updateManagedSession({
+      bindingId: bound.value.bindingId, expectedRevision: 1, allowedTools: ['team_status', 'team_report'],
+    })
+    assert.equal(failed.ok, false)
+    assert.equal(failed.error.code, 'CONFLICT')
+    const intact = await h.service.statusManagedSession({ bindingId: bound.value.bindingId })
+    assert.equal(intact.ok, true)
+    assert.equal(intact.value.revision, 1)
+    assert.deepEqual(intact.value.allowedTools, ['team_status'])
+    assert.deepEqual(h.state.root.getAll(h.agent).map(entry => entry.name).sort(), ['read', 'team_status'])
+    removeCollision()
+    const retried = await h.service.updateManagedSession({
+      bindingId: bound.value.bindingId, expectedRevision: 1, allowedTools: ['team_status', 'team_report'],
+    })
+    assert.equal(retried.ok, true)
+    assert.deepEqual(h.state.root.getAll(h.agent).map(entry => entry.name).sort(), ['read', 'team_report', 'team_status'])
+  } finally { h.dispose() }
+})

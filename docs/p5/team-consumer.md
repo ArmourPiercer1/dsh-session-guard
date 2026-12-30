@@ -1,6 +1,6 @@
 # P5 Team 消费者
 
-**P5.1 生产契约与最小实现：** [受管会话生产契约 v1.2](managed-session-contract.md)（契约已合入，Guard 侧最小实现见 PR #19，已按独立审查修正待用户复审；P5/P6 未完成）。PR #17 的 scoped-root 实验是可行性证据，不是生产实现。
+**P5.1 生产契约与最小实现：** [受管会话生产契约 v1.2](managed-session-contract.md)（契约已合入，P5.1 最小实现已通过用户独立架构审查；P5.2 已获准开始；P5/P6 未完成）。PR #17 的 scoped-root 实验是可行性证据，不是生产实现。
 
 **后续审查 · [Issue #16](https://github.com/ArmourPiercer1/dsh-session-guard/issues/16)**　[单预设与 Agent 工具注册表的对照实验](../../tests/p5/scoped-root/README.md)验证了另一种装配方式；PR #18 已将其固定为 v1.2 契约，PR #19 已实现 Guard 侧最小切片。下文的阻塞结论只适用于任意第二 provider 和通用 adopt，不再是 scoped-root 路线的阻塞。P5.2 的真实 Team 集成、P5 产品验收与 P6 发布仍待完成。
 

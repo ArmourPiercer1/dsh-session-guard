@@ -1,6 +1,6 @@
 # P5.2 真实 Team 接入：准备与待裁决边界
 
-- 状态：**准备/评估，未实现；P5/P6 未完成。** P5.1 已按独立复核（P5.1 范围内无 Blocker/High）合入 main；P5.2 代码尚未开始。本文只记录真实 Team 的接入边界和需要用户架构审查确认的选项，不是实现声明。
+- 状态：**P5.2 已获用户架构审查批准，尚未实现；P5/P6 未完成。** P5.1 已按独立复核（P5.1 范围内无 Blocker/High）合入 main；用户裁决采用固定协作目录、按实际 Agent 解析、Guard 独占资源、受管模式暂不接 `team_shell_ask`、强制 TTL/续期和默认关闭的显式入口。本文保留网络/边界记录，实际接入按该裁决执行。
 - 只读基线：Team `master` `67957acd751c8b33e0b2863cdf277aed9ffc1b24`（2026-12-29，`dsh-agent-team`）。
 - Guard 基线：main（P5.1 合入后），`sessionGuard` v1.2，`dsh-guard-managed-v040`。
 - 相关：[P5.1 契约](managed-session-contract.md)、[Team 消费者计划](team-consumer.md)、[Issue #16](https://github.com/ArmourPiercer1/dsh-session-guard/issues/16)。P5.1 独立复核报告在忽略目录 `.artifacts/research/review-p5-managed-fixes.md`。
@@ -51,7 +51,17 @@ Team 的成员 Agent 通过 `packages/runtime/src/composition/agents.ts` 的 `st
 4. 成员绑定时强制 TTL/续期（或明确心跳），Team 卸载释放集合，重绑/重启先封闭，资源恢复经 Guard 人工 preview。
 5. 真实宿主/真实 Team 测试：Leader/Member 创建、Guard 读资源与 Team 协作操作、角色允许工具差异、第二会话/跨成员冒用、Team unload/reload、Guard 卸载、两种插件加载顺序、重启恢复、原生 Team 回归。只以固定 Guard 构建 tarball 为输入，Team 测试不导入 Guard 源码；Guard 测试不导入 Team 源码/DB。
 
-## 4. 需要用户裁决
+## 4. 用户裁决（2026-12-30）
+
+本节原列的是开工前待裁决项；用户独立架构审查已完成并给出以下边界，P5.2 按此执行：
+
+- 采用方案 A：受管协作集先接状态、消息、派工、汇报、结果收取等经效果检查的协作操作；既有 Team 模式保留 `team_shell_ask`；受管模式禁用该工具，后续单独迁移一次性 shell/审批目标/wait_agent 唤醒。需要 limits 或 consumer approval 而当前无法表达时明确拒绝，不能放宽。
+- 接受固定协作目录并按宿主 Agent 对象解析成员；生产映射校验 session、实例、团队/成员、代际和当前角色权限；缺失/过期/归属不一致拒绝，不从模型参数取身份，副作用前复核。
+- Team 新建团队时显式选择强化模式，开发初期入口默认关闭；模式持久化；关闭开关/卸载/版本不符不能退回普通会话；使用 Guard managed preset 和 setup 绑定，禁止并挂 Team reader/执行层；启动、恢复、重载先封闭。Team 强制有限 TTL、续期、卸载释放集合；资源 revoke 后按协议 close，单纯资源撤权不删除协作资格。
+- 恢复必须由用户进入 Guard preview/commit；Team 面板显示等待验证/失联/不兼容原因，不代调或后台自动恢复；NH3 保留为独立 P4 增量并提示当前共享工作区信任范围。
+- 验收顺序：固定 Guard tarball、真实 DSH、真实 Team runtime/store、模拟模型，完成 Leader+Member 的派工/反馈/结果/受控读；覆盖角色差异、错误归属、旧代际、同名替换、加载顺序、停用/重启、TTL、在途撤权、普通 Guard 与既有 Team 回归。完整 Web/审批/长任务后续验收。
+
+原待裁决文本保留如下供追溯：
 
 - A 或 B（Team shell 审批/Guard consumer approval 边界），以及 P5.2 是否允许先按 A 以“Team shell 仍仅原生模式”验收；
 - 是否接受 Team 将协作工具重构为固定目录并按 Agent 解析 operations；

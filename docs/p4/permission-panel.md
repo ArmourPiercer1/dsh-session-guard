@@ -20,7 +20,7 @@ P4 目标：在 C 与 P2 已验收的基础上接入右侧「会话权限控制�
 - F6：details 每 5 秒重取；200 返回 `outcome: unavailable` 也显示“暂时无法读取当前权限，将自动重试”，每次请求取消上一在途请求并用序号防止乱序，失败提示带 status 角色；
 - F2：文档说明 details 仍可能在检测到配置变化时触发 Guard suspend/detach，不能称为完全无副作用。
 
-F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误来源/GET/多余 field/trusted 后 c=None 不泄露 preview、details 不应影响 pending/records。F6/F4 测试残余和 200-unavailable 真实用例列为后续 P4 补测。
+F4/F6 补测（2026-12-30）：`tests/p4/routes.test.mjs` 已覆盖 fake-host 路由的缺人类 peer、无 deviceHub、错误 origin/site、GET、多余/缺少字段、trusted 状态下 details 不可用不泄露 preview/digest、details 不改变 pending 且 commit 仍须原 peer/page、policy-save 隐藏 iframe navigation 和精确表单键。真实浏览器中的 200-unavailable UI 轮询呈现仍待补测。
 
 ## P4b 策略读取、候选预检与 CAS 保存（进行中）
 
@@ -50,7 +50,7 @@ F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误�
 - **右侧栏权限面板**：`guardClient` 注入 `sidebarRightTabs`，注册 `sidebar.right.pane.tab`/`.title` 与 guide 入口 `会话权限控制`/`Session permission control`，使用同一 Panel；原 `conversation.input.dock` 仍保留作紧凑入口以保持 P1/P2 基线，两处同时打开时各自轮询同一会话状态。P1 真实 Firefox 点击 Open right sidebar 并打开该面板。
 
 - **Officer 人工审查（进度/接管）**：owner 路由 `/dsh-session-guard/officer/state|start|takeover|cancel`（沿用 owner/human peer 与 binding 校验）驱动 P3 `guardOfficer` 服务；面板在 Officer 可用时显示「交给 Officer 审查」，可填标题、检查项、允许路径、技能；审查中显示状态并可 Approve/Reject/Hand to me/取消；完成显示决定/理由/证据/不确定性；任务仅存在内存并随清理取消。页面常驻提示区分**手工建议性审查**（不绑定 ask、不批准/执行）和 ask-bound 审查。真实 Firefox（P1）验证了结构化批准、延迟 5s 结果下的用户接管及等待后迟到结果不覆盖、用户取消、页面 advisory 告警。自动按配置工具名路由见上一节；Officer 设置仍为静态 profile 配置、无持久化。取消显示为已撤回，timeout 显示已过期，human-takeover/officer-error/officer-unavailable 有本地化；allowedPaths 无效路径返回 bounded 错误，不再带 raw ENOENT 路径。
-- 测试：`tests/p1/guard/config.test.ts` 覆盖候选规则变化、缺失文件、候选不得进入 trust、policy 读写/冲突/初始创建；`tests/p1/ordinary.mjs` 覆盖 policy read、候选有效/无效/不同规则/不写盘/未绑定/过期版本、CAS save 冲突、成功写入、一次性 token 重放、普通 fetch 保存被 403、隐藏 iframe/用户手势保存、source symlink 拒绝、产品编辑器预览/逐行 diff/save/重信任、共享工作区范围警告、缺失文件从面板创建初始策略（含模板全文和 0700/0600 权限）以及 Officer UI 的批准/接管。P1 ordinary 当前 **63 项**通过（含真实宿主卡 Allow/Reject 自动 ask、Officer 建议覆盖、延迟接管、取消、自动 envelope、H1 authoritative-status、Guard approval/execution receipt、右侧栏权限面板）。同 root 第二个会话与长运行 bash PTY 的自动撤权真实宿主回归已由 `tests/p4/workspace-revoke.mjs` 覆盖（固定 DSH 0.3.0-rc.1 + testkit，CI job `p4-workspace`）。
+- 测试：`tests/p1/guard/config.test.ts` 覆盖候选规则变化、缺失文件、候选不得进入 trust、policy 读写/冲突/初始创建；`tests/p1/ordinary.mjs` 覆盖 policy read、候选有效/无效/不同规则/不写盘/未绑定/过期版本、CAS save 冲突、成功写入、一次性 token 重放、普通 fetch 保存被 403、隐藏 iframe/用户手势保存、source symlink 拒绝、产品编辑器预览/逐行 diff/save/重信任、共享工作区范围警告、缺失文件从面板创建初始策略（含模板全文和 0700/0600 权限）以及 Officer UI 的批准/接管。P1 ordinary 当前 **63 项**通过（含真实宿主卡 Allow/Reject 自动 ask、Officer 建议覆盖、延迟接管、取消、自动 envelope、H1 authoritative-status、Guard approval/execution receipt、右侧栏权限面板）。同 root 第二个会话与长运行 bash PTY 的自动撤权真实宿主回归已由 `tests/p4/workspace-revoke.mjs` 覆盖（固定 DSH 0.3.0-rc.1 + testkit，CI job `p4-workspace`）。F4/F6 的 fake-host 路由负例由 `tests/p4/routes.test.mjs` 覆盖（`p4:unit`，CI boundaries）。
 - 独立审查 `.artifacts/research/review-p4b.md`（候选基础）残余 Blocker 0；新增 save 的审查 `.artifacts/research/review-p4b-save.md` 结论残余 Blocker 0但列出 NH1/NH2/NH3：
   - NH1 已修：save 改为 navigation/隐藏 iframe 手势，P1 加普通 fetch 403 和 iframe 成功保存断言；
   - NH2 代码已修：save 成功后调用端内 workspace invalidation，并清理同 root 其他会话的 route pending/records、取消旧 trust pending；真实双会话/长运行 PTY 回归已由 `tests/p4/workspace-revoke.mjs` 覆盖；不同 workspace/fake-host spy 仍待补；

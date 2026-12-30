@@ -33,7 +33,8 @@
     "p5:unit": "node --test tests/p5/service-contract.test.mjs tests/p5/managed-session.test.mjs",
     "p5:managed": "bash tests/p5/managed-session.sh",
     "p5:managed:p0": "bash tests/p5/managed-session-p0.sh",
-    "p4:workspace:p0": "bash tests/p4/workspace-revoke-p0.sh"
+    "p4:workspace:p0": "bash tests/p4/workspace-revoke-p0.sh",
+    "p4:unit": "node --test tests/p4/routes.test.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-home-paths": "0.3.0-rc.1",

@@ -44,6 +44,6 @@ Guard preset 通过 `claimBuiltin`/`removeBuiltin` 认领 `guard-skills` 与 rea
 
 ## 验证
 
-- 单元 `tests/p1/guard/external-tools.test.ts` 覆盖 `skills` 解析/模式/非法名称/上限/预览文本与名称模式 digest；`p1:unit` 14。
-- 真宿主 `tests/p6/skills.mjs` 在 P4 workspace job 中执行：10 个工作区技能按 allow/ask/deny 混合；工具说明只显示 allow/ask 可用技能（allow 描述折叠、ask 仅名称），恶意多行描述不伪造条目；deny、未列出、disable-model（含 `yes`）、超大、工作区外 symlink、user root 技能和缺失技能均不显示且调用拒绝、不泄漏内容；allow 加载、ask 允许/拒绝、native `read` 连续、技能正文修改后加载新正文、替换为外部 symlink 后拒绝、`list` 后换 symlink 的确定性竞态拒绝；工作目录被移动后仍读取已确认工作区技能；Guard 卸载清理两个 builtin 并重载后继续加载技能；managed 含 skills 暂停且普通会话保持 trusted。
+- 单元 `tests/p1/guard/external-tools.test.ts` 覆盖 `skills` 解析/模式/非法名称/上限/预览文本与名称模式 digest；`p1:unit` 15（新增技能读取 fd 固定竞态单元：`tests/p1/guard/skills-read.test.ts`）。
+- 真宿主 `tests/p6/skills.mjs` 在 P4 workspace job 中执行：10 个工作区技能按 allow/ask/deny 混合；工具说明只显示 allow/ask 可用技能（allow 描述折叠、ask 仅名称），恶意多行描述不伪造条目；deny、未列出、disable-model（含 `yes`）、超大、工作区外 symlink、user root 技能和缺失技能均不显示且调用拒绝、不泄漏内容；allow 加载、ask 允许/拒绝、native `read` 连续、技能正文修改后加载新正文、替换为外部 symlink 后拒绝；工作目录被移动后仍读取已确认工作区技能；Guard 卸载清理两个 builtin 并重载后继续加载技能；managed 含 skills 暂停且普通会话保持 trusted。
 - 设计依据：`.artifacts/research/review-current-skills.md`。该复核要求不挂 stock tool-skill、限制 user/bundled 根与 symlink、把 own skill 纳入 manifest；本实现用 Guard 自有 provider 与工具满足这些约束。

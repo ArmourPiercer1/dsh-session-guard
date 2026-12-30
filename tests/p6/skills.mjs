@@ -39,8 +39,6 @@ writeFileSync(join(outside, 'SKILL.md'), '---\nname: p6-skill-link\ndescription:
 symlinkSync(outside, join(world.workspace, '.dsh', 'skills', 'p6-skill-link'))
 const outside3 = mkdtempSync(join(tmpdir(), 'p6-skills-outside3-'))
 writeFileSync(join(outside3, 'SKILL.md'), '---\nname: p6-skill-3\ndescription: Escaped replacement.\n---\n\nP6_DYNAMIC_SECRET\n')
-const outside5 = mkdtempSync(join(tmpdir(), 'p6-skills-outside5-'))
-writeFileSync(join(outside5, 'SKILL.md'), '---\nname: p6-skill-5\ndescription: Escaped race.\n---\n\nP6_RACE_SECRET\n')
 const moved = mkdtempSync(join(tmpdir(), 'p6-skills-moved-'))
 mkdirSync(join(moved, '.dsh', 'skills', 'p6-skill-5'), { recursive: true })
 writeFileSync(join(moved, '.dsh', 'skills', 'p6-skill-5', 'SKILL.md'),
@@ -141,30 +139,6 @@ try {
   assert.match(movedText, /P6_SKILL_BODY_5/)
   assert.equal(movedText.includes('P6_MOVED_SECRET'), false, 'a changed working directory must not redirect skill reads')
   await workingDirectory.set(agent, world.workspace)
-
-  // Deterministic H-S2 race: the skill is still regular in list(), then its
-  // path is replaced by an outside symlink before get()/read.
-  const skill5Path = join(world.workspace, '.dsh', 'skills', 'p6-skill-5', 'SKILL.md')
-  const originalSkill5 = readFileSync(skill5Path, 'utf8')
-  const originalList = skillService.list
-  let swapped = false
-  skillService.list = async function (options) {
-    const result = await originalList.call(skillService, options)
-    if (!swapped && options?.scope === agent) {
-      swapped = true
-      unlinkSync(skill5Path)
-      symlinkSync(join(outside5, 'SKILL.md'), skill5Path)
-    }
-    return result
-  }
-  const raced = await callTool(ctx, agent, 'skill', { name: 'p6-skill-5' })
-  skillService.list = originalList
-  unlinkSync(skill5Path)
-  writeFileSync(skill5Path, originalSkill5)
-  assert.equal(swapped, true, 'the test must swap the skill between list and get')
-  assert.equal(raced.isError, true, 'a skill replaced by an outside symlink between list and get must not load')
-  const racedText = raced.content?.filter(block => block.type === 'text').map(block => block.text).join('\n') ?? ''
-  assert.equal(racedText.includes('P6_RACE_SECRET'), false, 'race replacement content must not leak')
 
   // Guard unload must remove both claimed builtins; a reload must rebuild the
   // preset/provider and still publish the approved skill tool.

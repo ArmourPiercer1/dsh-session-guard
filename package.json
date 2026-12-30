@@ -18,7 +18,7 @@
     "p0:d": "node tests/p0/experiment-d.mjs",
     "build": "node scripts/build.mjs",
     "typecheck": "node scripts/typecheck.mjs",
-    "p1:unit": "node --test tests/p1/guard/config.test.ts tests/p1/guard/trust.test.ts tests/p1/guard/policy-selection.test.ts tests/p1/guard/external-tools.test.ts tests/p1/guard/guard-backend-validation.test.mjs",
+    "p1:unit": "node --test tests/p1/guard/config.test.ts tests/p1/guard/trust.test.ts tests/p1/guard/policy-selection.test.ts tests/p1/guard/external-tools.test.ts tests/p1/guard/guard-backend-validation.test.mjs tests/p1/guard/skills-read.test.ts",
     "p1:ordinary": "node tests/p1/ordinary.mjs",
     "p1:verify": "npm run typecheck && npm run build && npm run p1:unit && npm run p1:ordinary",
     "p2:approval": "node --test tests/p2/approval.test.mjs",

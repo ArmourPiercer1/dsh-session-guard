@@ -14,7 +14,7 @@
 ## 验证
 
 - `tests/p6/perf-cache.mjs`（P4 workspace 真宿主 CI job 追加执行，Node 24.22.3，固定 DSH 0.3.0-rc.1 宿主）：确认 4000 路径/236 KB 策略、工作区信任后真实 `read` 工具连续调用的 p95 阈值，并写回策略后验证 `/status` 进入 `changed`（缓存失效）。
-- `p1:unit` 14；P1 Firefox 78；P2 service、P4 workspace/H-1 reload、P5 managed 本地回归通过。
+- `p1:unit` 15；P1 Firefox 78；P2 service、P4 workspace/H-1 reload、P5 managed 本地回归通过。
 - 独立微基准（同一 4000 路径策略，编译一次后）：`createGuardTrust.current()` p50/p95 约 0.10/0.18 ms。端到端真实宿主 `read` 调用（固定 DSH 包、工作区信任）p50/p95 约 13.8/14.7 ms；该值包含 DSH 工具管线和宿主开销，不能与仅 Guard 的 `trust.current()` 微基准直接比较。源宿主对照（session 信任、100/4000 路径）p95 约 7.95/8.69 ms，显示策略规模附加开销低于 1 ms。本 PR 以 `trust.current()` 的 <5 ms 目标为准，不把端到端宿主管线开销归因于策略编译。
 - 目标、基线和结果来自 `.artifacts/research/review-current-architecture.md` 与本地 H-2 探针；未修改宿主、Team 或发布物。
 

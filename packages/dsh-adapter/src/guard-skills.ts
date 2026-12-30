@@ -169,7 +169,14 @@ function readSkillFileSync(path: string, workspace: string): { raw: string; real
     if (fd !== undefined) try { closeSync(fd) } catch { /* already closed */ }
   }
 }
-async function readCandidate(path: string, workspace: string, source: SkillSource, rank: number, signal: AbortSignal | undefined): Promise<Candidate | undefined> {
+/**
+ * Read a Guard skill instruction file through an already-opened, no-follow
+ * descriptor. The optional hook is an internal test seam placed after the
+ * descriptor path check and before content is read from the same descriptor.
+ */
+export async function readGuardSkillText(
+  path: string, workspace: string, signal?: AbortSignal, afterFdCheck?: () => void | Promise<void>,
+): Promise<{ raw: string; real: string } | undefined> {
   let handle
   try {
     if (constants.O_NOFOLLOW === undefined) return undefined
@@ -178,16 +185,22 @@ async function readCandidate(path: string, workspace: string, source: SkillSourc
     if (!info.isFile() || info.size > MAX_SKILL_BYTES) return undefined
     const real = await fdPath(handle.fd)
     if (real === undefined || !inside(workspace, real)) return undefined
-    const raw = await handle.readFile({ encoding: 'utf8', signal })
-    const parsed = parseSkill(raw)
-    if (parsed === undefined) return undefined
-    return Object.freeze({
-      ...parsed, source, provider: PROVIDER, path: real, rank,
-      resourceBase: Object.freeze({ kind: 'directory' as const, path: dirname(real) }),
-      locator: Object.freeze({ path: real }),
-    })
+    await afterFdCheck?.()
+    return { raw: await handle.readFile({ encoding: 'utf8', signal }), real }
   } catch { return undefined }
   finally { if (handle !== undefined) await handle.close().catch(() => undefined) }
+}
+
+async function readCandidate(path: string, workspace: string, source: SkillSource, rank: number, signal: AbortSignal | undefined): Promise<Candidate | undefined> {
+  const file = await readGuardSkillText(path, workspace, signal)
+  if (file === undefined) return undefined
+  const parsed = parseSkill(file.raw)
+  if (parsed === undefined) return undefined
+  return Object.freeze({
+    ...parsed, source, provider: PROVIDER, path: file.real, rank,
+    resourceBase: Object.freeze({ kind: 'directory' as const, path: dirname(file.real) }),
+    locator: Object.freeze({ path: file.real }),
+  })
 }
 
 async function walk(root: string, workspace: string, source: SkillSource, rank: number, signal: AbortSignal | undefined, depth = 0): Promise<Candidate[]> {

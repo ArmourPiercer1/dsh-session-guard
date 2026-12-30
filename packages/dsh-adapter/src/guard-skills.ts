@@ -3,7 +3,6 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { parse as parseYaml } from 'yaml'
 
 const PROVIDER = 'guard-filesystem'
 const MAX_SKILL_BYTES = 256 * 1024
@@ -38,6 +37,60 @@ async function workspaceOf(options: Lookup): Promise<string | undefined> {
   try { return await realpath(resolve(options.cwd)) } catch { return undefined }
 }
 
+function parseFrontmatterValue(value: string): string | undefined {
+  if (value.startsWith('"')) {
+    if (!value.endsWith('"')) return undefined
+    try { const parsed: unknown = JSON.parse(value); return typeof parsed === 'string' ? parsed : undefined } catch { return undefined }
+  }
+  if (value.startsWith("'")) {
+    if (!value.endsWith("'")) return undefined
+    return value.slice(1, -1).replace(/''/g, "'")
+  }
+  if (value.startsWith('{') || value.startsWith('[') || value.startsWith('&') || value.startsWith('*') || value.startsWith('!')) return undefined
+  const comment = value.search(/\s#/)
+  return (comment < 0 ? value : value.slice(0, comment)).trim()
+}
+
+function parseFrontmatterData(text: string): Record<string, unknown> | undefined {
+  const lines = text.split(/\r?\n/)
+  const data: Record<string, unknown> = {}
+  let index = 0
+  while (index < lines.length) {
+    const line = lines[index] ?? ''
+    if (!line.trim() || line.trimStart().startsWith('#')) { index += 1; continue }
+    if (/^\s/.test(line)) return undefined
+    const colon = line.indexOf(':')
+    if (colon <= 0) return undefined
+    const key = line.slice(0, colon).trim()
+    if (!/^[A-Za-z0-9_-]+$/.test(key)) return undefined
+    const rawValue = line.slice(colon + 1).trim()
+    index += 1
+    if (rawValue === '|' || rawValue === '>' || rawValue === '|-' || rawValue === '>-' || rawValue === '|+' || rawValue === '>+') {
+      const block: string[] = []
+      while (index < lines.length) {
+        const next = lines[index] ?? ''
+        if (!next.trim()) { block.push(''); index += 1; continue }
+        if (!/^\s/.test(next)) break
+        block.push(next.replace(/^\s{1,}/, ''))
+        index += 1
+      }
+      data[key] = rawValue.startsWith('>') ? block.join('\n').replace(/([^\n])\n(?!\n)/g, '$1 ').trim() : block.join('\n').trim()
+      continue
+    }
+    if (rawValue === '') {
+      // Nested mapping/list or empty scalar. Unknown nested content is not
+      // needed by the Guard policy; skip it conservatively.
+      while (index < lines.length && (/^\s/.test(lines[index] ?? '') || (lines[index] ?? '').trim() === '')) index += 1
+      data[key] = ''
+      continue
+    }
+    const parsed = parseFrontmatterValue(rawValue)
+    if (parsed === undefined) return undefined
+    data[key] = parsed
+  }
+  return data
+}
+
 function parseFrontmatter(raw: string): { data: Record<string, unknown>; body: string } | undefined {
   const newline = raw.indexOf('\n')
   if (newline < 0 || raw.slice(0, newline).replace(/\r$/, '') !== '---') return undefined
@@ -47,11 +100,9 @@ function parseFrontmatter(raw: string): { data: Record<string, unknown>; body: s
     const lineEnd = next < 0 ? raw.length : next
     const line = raw.slice(lineStart, lineEnd).replace(/\r$/, '')
     if (line === '---') {
-      const yaml = raw.slice(newline + 1, lineStart)
-      let data: unknown
-      try { data = parseYaml(yaml) } catch { return undefined }
-      if (data === null || typeof data !== 'object' || Array.isArray(data)) return undefined
-      return { data: data as Record<string, unknown>, body: raw.slice(next < 0 ? raw.length : next + 1) }
+      const data = parseFrontmatterData(raw.slice(newline + 1, lineStart))
+      if (data === undefined) return undefined
+      return { data, body: raw.slice(next < 0 ? raw.length : next + 1) }
     }
     if (next < 0) return undefined
     lineStart = next + 1

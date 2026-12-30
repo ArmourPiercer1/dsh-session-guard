@@ -23,7 +23,7 @@ Guard preset 挂一个 Guard 自有的 skills 插件（`cordis:dshSessionGuardSk
 
 - 只扫描 Agent 工作区的 `.dsh/skills` 与 `.agents/skills`；不扫描 user、custom、bundled 根，因此不需要改变 base bundle。
 - 两类根分别标记 `project-dsh`/`project-agents`，深度上限 8；跳过所有 symlink，大小上限 256 KiB；`realpath` 必须仍在工作区内且不在 `.dsh-guard` 下。
-- 解析 SKILL.md frontmatter 的 `name`、`description`、`whenToUse`、`disable-model-invocation`、`user-invocable`；接受 manifest 的技能按 rank 去重。
+- 解析 SKILL.md frontmatter 的 `name`、`description`、`whenToUse`、`disable-model-invocation`、`user-invocable`；接受 manifest 的技能按 rank 去重。为保持 dsh-adapter 的依赖边界，frontmatter 解析是内置的受限 YAML（标量和 `|`/`>` 块）；嵌套/复杂 YAML 结构视为技能不可用，不引入 yaml 依赖。
 
 Guard 为每个激活注册自己的 `skill` 工具；它是 Agent 自有工具，不靠 `restrict` 隐藏。工具定义和该激活使用的技能模式一起写入 lease，并作为 Guard 可见性 manifest 的 own 工具逐次校验：定义丢失、替换或出现同名外部工具不对应本 lease 时拒绝。`restrict` 只列出继承工具，不列出 own `skill`。
 

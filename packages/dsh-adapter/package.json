@@ -10,7 +10,6 @@
   "dependencies": {
     "@dsh-session-guard/policy": "file:../policy",
     "@dsh-session-guard/execution": "file:../execution",
-    "@dsh-session-guard/approval": "file:../approval",
-    "yaml": "2.9.0"
+    "@dsh-session-guard/approval": "file:../approval"
   }
 }

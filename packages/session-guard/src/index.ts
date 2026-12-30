@@ -722,6 +722,7 @@ export function guardClient(load: (id: string) => unknown): {
     const [candidate, setCandidate] = useState<EditorCandidate | null>(null)
     const [editorBusy, setEditorBusy] = useState(false), [editorError, setEditorError] = useState<string | null>(null), [saving, setSaving] = useState(false)
     const [officer, setOfficer] = useState<OfficerReply | null>(null), [officerBusy, setOfficerBusy] = useState(false), [officerError, setOfficerError] = useState<string | null>(null)
+    const officerRef = useRef<OfficerReply | null>(null)
     const [officerForm, setOfficerForm] = useState<{ title: string; checkItems: string; allowedPaths: string; skills: string } | null>(null)
     const [frameName] = useState<string>(() => 'dsh-guard-result-' + (++sequence))
     const frameRef = useRef<HTMLIFrameElement | null>(null), pending = useRef<{ kind: 'commit' | 'save'; id: string; frame: HTMLIFrameElement } | null>(null)
@@ -733,7 +734,7 @@ export function guardClient(load: (id: string) => unknown): {
     const stateText: Record<StatusState, string> = { hidden: '', paused: t.paused, trusted: t.trusted, 'needs-review': t.needs, changed: t.changed }
     const commitText: Record<CommitOutcome, string> = { enabled: t.enabled, reloaded: t.reloaded, cancelled: t.cancelled, changed: t.cChanged, expired: t.expired, invalid: t.invalid }
     useEffect(() => {
-      clearPreview(); pending.current = null; lastState.current = null; setStatus(null); setNotice(null); setSubmitting(false); setEditor(null); setCandidate(null); setEditorError(null); setSaving(false); setEditorBusy(false); setOfficer(null); setOfficerBusy(false); setOfficerError(null); setOfficerForm(null)
+      clearPreview(); pending.current = null; lastState.current = null; setStatus(null); setNotice(null); setSubmitting(false); setEditor(null); setCandidate(null); setEditorError(null); setSaving(false); setEditorBusy(false); setOfficer(null); officerRef.current = null; setOfficerBusy(false); setOfficerError(null); setOfficerForm(null)
       if (!id) return
       let alive = true, timer: ReturnType<typeof setTimeout> | undefined; const controller = new AbortController()
       async function poll(): Promise<void> {
@@ -777,8 +778,13 @@ export function guardClient(load: (id: string) => unknown): {
       const controller = new AbortController()
       const load = (): void => {
         void request('/dsh-session-guard/officer/state', [['id', id]], controller.signal)
-          .then(value => { if (alive) setOfficer(parseOfficerState(value, id)) })
-          .catch(() => { if (alive) setOfficer(null) })
+          .then(value => {
+            if (!alive) return
+            const next = parseOfficerState(value, id), current = officerRef.current
+            if (next === null) { if (current !== null) { officerRef.current = null; setOfficer(null) } }
+            else if (JSON.stringify(next) !== JSON.stringify(current)) { officerRef.current = next; setOfficer(next) }
+          })
+          .catch(() => { if (alive && officerRef.current !== null) { officerRef.current = null; setOfficer(null) } })
       }
       load()
       timer = setInterval(load, 2000)

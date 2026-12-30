@@ -341,9 +341,15 @@ tools:
 
   const editPolicy = page.getByRole('button', { name: /Edit policy|编辑权限策略/i }).first()
   await editPolicy.waitFor({ state: 'visible', timeout: 12_000 })
-  await editPolicy.click()
+  let editorOpened = false
+  for (let attempt = 0; attempt < 5 && !editorOpened; attempt += 1) {
+    if (await page.locator('textarea').first().isVisible().catch(() => false)) { editorOpened = true; break }
+    await editPolicy.click()
+    try { await page.locator('textarea').first().waitFor({ state: 'visible', timeout: 4_000 }); editorOpened = true }
+    catch { await wait(250) }
+  }
+  if (!editorOpened) throw new Error('policy editor did not open after clicking Edit policy')
   const editor = page.locator('textarea').first()
-  await editor.waitFor({ state: 'visible', timeout: 10_000 })
   await page.getByText(/共享工作区信任|shared workspace trust/i).first().waitFor({ state: 'visible', timeout: 10_000 })
   check('p1-policy-editor-scope-warning', true, 'editor states the workspace trust scope')
   await editor.fill(policyBeforeCandidate)

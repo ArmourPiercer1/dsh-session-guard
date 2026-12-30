@@ -53,12 +53,23 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
   }
   const suspend = (error: unknown): never => { stopActive(); throw error }
   const same = (left: Binding, right: Binding): boolean => (Object.keys(left) as Array<keyof Binding>).every(key => left[key] === right[key])
+  let previewCache: Readonly<{ config: GuardConfig; availability?: SandboxAvailability; preview: Readonly<{ text: string; digest: string }> }> | undefined
+  const sameAvailability = (left: SandboxAvailability | undefined, right: SandboxAvailability | undefined): boolean =>
+    left === right || (left !== undefined && right !== undefined && left.bwrap === right.bwrap && left.unshare === right.unshare)
+  const previewFor = (config: GuardConfig): Readonly<{ text: string; digest: string }> => {
+    const availability = sandbox?.()
+    const cached = previewCache
+    if (cached !== undefined && cached.config === config && sameAvailability(cached.availability, availability)) return cached.preview
+    const preview = previewConfig(config, availability)
+    previewCache = Object.freeze({ config, ...(availability === undefined ? {} : { availability: Object.freeze({ ...availability }) }), preview })
+    return preview
+  }
   const fresh = (): Fresh => {
     const config: GuardConfig | undefined = read()
     if (!config?.context?.subject || config.context.subject.product !== "guard") throw new Error("guard trust requires a guard session")
     if (config.sourceId.startsWith('pending:')) throw new Error('candidate policy source cannot be trusted')
     const { context } = config, subject = context.subject
-    const preview = previewConfig(config, sandbox?.())
+    const preview = previewFor(config)
     const binding: Binding = Object.freeze({
       user: userId, workspace: context.workspace, rootId: config.rootId, sourceId: config.sourceId, source: config.source,
       host: subject.host, session: subject.session, generation: subject.generation, revision: context.revision,
@@ -158,7 +169,7 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
     currentNow()
     const running = active
     if (running === undefined) throw new Error('guard session is not active; begin an explicit reload')
-    const preview = previewConfig(running.config, sandbox?.())
+    const preview = previewFor(running.config)
     return Object.freeze({
       trustRevision: running.revision, preview: preview.text, digest: running.binding.previewDigest, scope: running.scope,
       policyFiles: running.config.policyFiles,
@@ -342,6 +353,15 @@ function dbInspectState(home: string, key: DbKey): DbState {
     if (dbDatabaseStamp(path) !== before) dbFail('trust store changed while inspected')
   }
 }
+function dbInspectToken(home: string): string {
+  dbHome(home)
+  const guardDir = dbGuardDirectory(home)
+  if (guardDir === undefined) return 'none'
+  const path = dbJoin(guardDir, dbFileName)
+  dbRejectSidecars(path)
+  return dbDatabaseStamp(path) ?? 'missing'
+}
+
 function dbStoredState(home: string, userId: string, rootId: string): boolean {
   dbHome(home)
   const guardDir = dbGuardDirectory(home)
@@ -424,6 +444,7 @@ function createTrustStore(homeInput: string, userId: string): Readonly<{
   const ownerId = dbText(userId)
   dbHome(home)
   let closed = false
+  let inspectionCache: Readonly<{ key: DbKey; token: string; state: DbState }> | undefined
   const assertOpen = (): void => { if (closed) dbFail('trust store is closed') }
   const makeKey = (config: GuardConfig, digest: string): DbKey => {
     if (config === null || typeof config !== 'object') dbFail('trust store configuration is invalid')
@@ -436,7 +457,17 @@ function createTrustStore(homeInput: string, userId: string): Readonly<{
     inspect(config: GuardConfig, digest: string): Readonly<{ revision: number; trusted: boolean }> {
       try {
         assertOpen()
-        const state = dbInspectState(home, makeKey(config, digest))
+        const key = makeKey(config, digest)
+        const token = dbInspectToken(home)
+        const cached = inspectionCache
+        if (cached !== undefined && cached.token === token &&
+            cached.key.userId === key.userId && cached.key.rootId === key.rootId &&
+            cached.key.sourceId === key.sourceId && cached.key.contentDigest === key.contentDigest &&
+            cached.key.effectiveDigest === key.effectiveDigest) {
+          return Object.freeze({ revision: cached.state.revision, trusted: cached.state.trusted })
+        }
+        const state = dbInspectState(home, key)
+        inspectionCache = Object.freeze({ key, token, state })
         return Object.freeze({ revision: state.revision, trusted: state.trusted })
       } catch (error) { return dbSanitize(error) }
     },

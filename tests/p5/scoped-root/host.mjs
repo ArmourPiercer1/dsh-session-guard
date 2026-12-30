@@ -6,8 +6,13 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const cli = createRequire(join(process.env.DSH_SOURCE, 'apps/cli/package.json'))
-const base = createRequire(join(process.env.DSH_SOURCE, 'packages/bundle/base/package.json'))
+const packageRoot = process.env.DSH_PACKAGE_ROOT
+const cli = createRequire(packageRoot === undefined
+  ? join(process.env.DSH_SOURCE, 'apps/cli/package.json')
+  : join(packageRoot, 'package.json'))
+const base = packageRoot === undefined
+  ? createRequire(join(process.env.DSH_SOURCE, 'packages/bundle/base/package.json'))
+  : cli
 function owner(name) {
   try { cli.resolve(name); return cli } catch (error) {
     if (error.code !== 'MODULE_NOT_FOUND') throw error

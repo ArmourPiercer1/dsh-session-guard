@@ -26,7 +26,9 @@ export type ManagedResolver = Readonly<{
 
 export type ManagedResolverHost = ManagedResolver & Readonly<{
   attach(resolver: ManagedResolver): void
-  attachSource(sessionId: string, source: ManagedToolSource): void
+  attachSource(sessionId: string, source: ManagedToolSource | undefined): void
+  attachSharedSource(source: ManagedToolSource | undefined): void
+  rawSharedSource(): ManagedToolSource | undefined
   rawSource(sessionId: string): ManagedToolSource | undefined
 }>
 
@@ -37,15 +39,19 @@ export type ManagedResolverHost = ManagedResolver & Readonly<{
 export function createManagedResolverHost(): ManagedResolverHost {
   let resolver: ManagedResolver | undefined
   const sources = new Map<string, ManagedToolSource>()
+  let shared: ManagedToolSource | undefined
   return Object.freeze({
     attach(next: ManagedResolver) {
       if (resolver !== undefined) throw new Error('managed resolver already attached')
       resolver = next
     },
-    attachSource(sessionId: string, source: ManagedToolSource) {
-      sources.set(sessionId, source)
+    attachSource(sessionId: string, source: ManagedToolSource | undefined) {
+      if (source === undefined) sources.delete(sessionId)
+      else sources.set(sessionId, source)
     },
-    rawSource: (sessionId: string) => sources.get(sessionId),
+    attachSharedSource(source: ManagedToolSource | undefined) { shared = source },
+    rawSharedSource: () => shared,
+    rawSource: (sessionId: string) => sources.get(sessionId) ?? shared,
     active: (sessionId: string) => {
       try { return resolver?.active(sessionId) === true } catch { return false }
     },
@@ -89,7 +95,7 @@ export function managedReaderPolicy(host: ManagedResolverHost): ManagedReaderPol
 export function createManagedRoot(
   resolver: ManagedResolverHost,
   nativeDefinitions: () => ReadonlyMap<string, object>,
-  sessionId: string,
+  sessionId?: string,
 ): object {
   let source: ManagedToolSource | undefined
   const fail = (): never => { throw new Error('managed root does not accept direct registration') }
@@ -124,16 +130,15 @@ export function createManagedRoot(
     include(value: ManagedToolSource) {
       if (source !== undefined) throw new Error('managed root accepts exactly one registration source')
       source = value
-      resolver.attachSource(sessionId, value)
+      if (sessionId === undefined) resolver.attachSharedSource(value)
+      else resolver.attachSource(sessionId, value)
       return () => {
         if (source !== value) return
         source = undefined
-        const existing = resolver.rawSource(sessionId)
-        if (existing === value) {
-          // The host source view is scoped by the selected root. Mark it
-          // unavailable rather than reviving a previous registration source.
-          resolver.attachSource(sessionId, { get: () => undefined, getAll: () => [] })
-        }
+        // A root is replaced by identity, never by reviving an older source.
+        if (sessionId === undefined) {
+          if (resolver.rawSharedSource() === value) resolver.attachSharedSource(undefined)
+        } else if (resolver.rawSource(sessionId) === value) resolver.attachSource(sessionId, undefined)
       }
     },
     get: (name: string, viewer?: object) => published(viewer).get(name),

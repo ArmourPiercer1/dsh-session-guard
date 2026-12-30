@@ -20,3 +20,16 @@ jobs:
       - run: node --test tests/engineering/*.test.mjs
       - run: node scripts/check.mjs
       - run: npm run p5:unit
+
+  p5-managed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+      - run: npm run p5:managed:p0

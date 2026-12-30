@@ -53,6 +53,7 @@ export type GuardCollaborationTool = Readonly<{
   effect: 'collaboration'
 }>
 export type GuardCollaborationSetView = Readonly<{ setId: string; tools: readonly string[] }>
+export type GuardCollaborationReleaseView = Readonly<{ setId: string; releasedBindings: readonly string[] }>
 export type GuardManagedBindingState = 'active' | 'released' | 'expired'
 export type GuardManagedBindingView = Readonly<{
   bindingId: string; sessionId: string; setId: string; presetId: string
@@ -61,7 +62,7 @@ export type GuardManagedBindingView = Readonly<{
   leaseId?: string; ttlMs?: number; expiresAt?: number
 }>
 export type GuardManagedBindRequest = Readonly<{
-  version: 1; setId: string; agent: Agent; scope: object
+  version: 1; setId: string; agent: Agent
   presetId: string; sessionId: string; hostId?: string
   instanceId: string; generation: number; teamId: string; memberId: string; role: string
   allowedTools: readonly string[]; ttlMs?: number
@@ -103,6 +104,7 @@ export type GuardSessionService = Readonly<{
   registerCollaborationSet(request: Readonly<{
     version: 1; protocol: string; tools: readonly GuardCollaborationTool[]
   }>): Promise<GuardServiceResult<GuardCollaborationSetView>>
+  releaseCollaborationSet(request: Readonly<{ setId: string }>): Promise<GuardServiceResult<GuardCollaborationReleaseView>>
   bindManagedSession(request: GuardManagedBindRequest): Promise<GuardServiceResult<GuardManagedBindingView>>
   updateManagedSession(request: GuardManagedUpdateRequest): Promise<GuardServiceResult<GuardManagedBindingView>>
   renewManagedSession(request: GuardManagedRef): Promise<GuardServiceResult<GuardManagedBindingView>>
@@ -127,7 +129,7 @@ type ManagedBindingRecord = {
   instanceId: string; generation: number; teamId: string; memberId: string; role: string
   allowedTools: readonly string[]; revision: number; state: GuardManagedBindingState
   agent: Agent; registered: ReadonlyMap<string, ManagedToolRegistration>
-  ttlMs?: number; deadline?: number
+  ttlMs?: number; deadline?: number; expiresAt?: number
 }
 
 export type GuardSessionServiceOptions = Readonly<{
@@ -200,7 +202,7 @@ function reservationView(record: ReservationRecord): GuardReservationView {
     createdAt: record.createdAt, expiresAt: record.expiresAt,
   })
 }
-function managedView(record: ManagedBindingRecord, leaseId?: string, wallNow?: number): GuardManagedBindingView {
+function managedView(record: ManagedBindingRecord, leaseId?: string): GuardManagedBindingView {
   return Object.freeze({
     bindingId: record.bindingId, sessionId: record.sessionId, setId: record.setId, presetId: record.presetId,
     instanceId: record.instanceId, generation: record.generation, teamId: record.teamId, memberId: record.memberId,
@@ -208,7 +210,7 @@ function managedView(record: ManagedBindingRecord, leaseId?: string, wallNow?: n
     revision: record.revision, state: record.state,
     ...(leaseId === undefined ? {} : { leaseId }),
     ...(record.ttlMs === undefined ? {} : { ttlMs: record.ttlMs }),
-    ...(record.ttlMs === undefined || wallNow === undefined ? {} : { expiresAt: wallNow + record.ttlMs }),
+    ...(record.expiresAt === undefined ? {} : { expiresAt: record.expiresAt }),
   })
 }
 function validBoundedText(value: unknown, max = 128): value is string {
@@ -326,8 +328,16 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
   const stopCeiling = host.tools.guard((exec): string | undefined => {
     const sessionId = exec.agent?.session?.id
     if (!sessionId) return undefined
-    const managedBinding = syncManagedSession(sessionId)
-    if (managedBinding?.state === 'active' && collaborationFor(managedBinding)?.get(exec.name) === exec.definition) return undefined
+    const managedSession = managedBySession.has(sessionId) ||
+      (exec.agent?.session?.header?.agentPreset === managedPresetId)
+    if (managedSession) {
+      const managedBinding = syncManagedSession(sessionId)
+      if (managedBinding?.state !== 'active') return 'managed session has no active Team binding'
+      if (collaborationFor(managedBinding)?.get(exec.name) === exec.definition) return undefined
+      const published = managedResolver.resources(sessionId)
+      if (published !== undefined && published.includes(exec.name)) return undefined
+      return 'managed tool is not currently published'
+    }
     const id = bySession.get(sessionId)
     if (id === undefined) return undefined
     const initial = leases.get(id)
@@ -355,7 +365,7 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
     const pendingReservation = reservationBySession.get(sessionId)
     if (pendingReservation !== undefined) {
       const reservation = reservations.get(pendingReservation)
-      if (reservation !== undefined && reservation.expiresAt <= Date.now()) dropReservation(pendingReservation)
+      if (reservation !== undefined && reservation.deadline <= now()) dropReservation(pendingReservation)
     }
     const priorId = bySession.get(sessionId)
     if (priorId !== undefined) {
@@ -409,13 +419,12 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       leaseTtlMs: undefined, expiresAt: undefined, deadline: undefined,
     }
     leases.set(leaseId, next)
-    void retire(binding.sessionId).catch(() => {})
   }
   const expireManaged = (binding: ManagedBindingRecord): ManagedBindingRecord => {
     if (binding.state !== 'active') return binding
     const next: ManagedBindingRecord = {
       ...binding, state: 'expired', allowedTools: Object.freeze([]), revision: binding.revision + 1,
-      ttlMs: undefined, deadline: undefined, registered: new Map(),
+      ttlMs: undefined, deadline: undefined, expiresAt: undefined, registered: new Map(),
     }
     dropCollaboration(binding)
     managedBindings.set(binding.bindingId, next)
@@ -495,7 +504,7 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       protocol: SERVICE_PROTOCOL, tools: SERVICE_TOOLS, backends: ['landlock', 'bwrap'],
       features: [
         'lease', 'tool-ceiling', 'revision', 'revoke', 'close', 'reserve', 'status', 'list',
-        'lease-ttl', 'renew', 'release', 'managed-session', 'managed-collaboration', 'managed-resource-separation',
+        'lease-ttl', 'renew', 'release', 'managed-session', 'managed-collaboration', 'managed-resource-separation', 'managed-collaboration-release',
       ],
       transport: 'in-process', visibility: 'deny-only', approval: 'host',
     }),
@@ -573,7 +582,9 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       }
       const agent = host.agents.get(body.sessionId)
       if (agent === undefined) return fail('UNAVAILABLE', 'the host session is not registered')
-      if (managedBySession.has(body.sessionId)) {
+      const managedSession = managedBySession.has(body.sessionId) ||
+        (agent.session.header?.agentPreset === managedPresetId)
+      if (managedSession) {
         const binding = syncManagedSession(body.sessionId)
         if (binding === undefined || binding.state !== 'active') return fail('BINDING_NOT_FOUND', 'the managed Team binding is not active')
       }
@@ -617,9 +628,6 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       if (recordValue.revision !== expectedRevision) return fail('REVISION_CONFLICT', 'permission revision changed', recordValue.revision)
       const next: LeaseRecord = {
         ...recordValue, tools: parsed, revision: recordValue.revision + 1,
-        ...(recordValue.deadline === undefined || recordValue.leaseTtlMs === undefined ? {} : {
-          expiresAt: wall() + recordValue.leaseTtlMs, deadline: now() + recordValue.leaseTtlMs,
-        }),
       }
       leases.set(leaseId, next)
       scheduleLease(next)
@@ -688,6 +696,44 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       collaboration = Object.freeze({ setId, tools, names: Object.freeze([...tools.keys()].sort()) })
       return { ok: true, value: Object.freeze({ setId, tools: collaboration.names }) }
     },
+    async releaseCollaborationSet(request) {
+      if (!record(request)) return fail('INVALID_REQUEST', 'releaseCollaborationSet request must be an object')
+      const body = request as Partial<{ setId: unknown }>
+      if (Object.keys(body).some(key => key !== 'setId') || !validBoundedText(body.setId, 128)) {
+        return fail('INVALID_REQUEST', 'releaseCollaborationSet accepts only a bounded setId')
+      }
+      const set = collaboration
+      if (set === undefined || set.setId !== body.setId) return fail('NOT_FOUND', 'collaboration set not registered')
+      const releasing = [...managedBindings.values()].some(binding =>
+        binding.setId === body.setId && binding.state === 'active' && managedReleasing.has(binding.bindingId))
+      if (releasing) return fail('CONFLICT', 'a managed binding is releasing')
+      const released: string[] = []
+      const sessions = new Set<string>()
+      for (const found of [...managedBindings.values()]) {
+        if (found.setId !== body.setId) continue
+        const current = syncManaged(found)
+        if (current.state !== 'active') continue
+        managedReleasing.add(current.bindingId)
+        clearManagedTimer(current.bindingId)
+        const next: ManagedBindingRecord = {
+          ...current, state: 'released', revision: current.revision + 1,
+          allowedTools: Object.freeze([]), ttlMs: undefined, deadline: undefined, expiresAt: undefined, registered: new Map(),
+        }
+        managedBindings.set(next.bindingId, next)
+        dropCollaboration(current)
+        closeManagedResourceLease(next)
+        sessions.add(current.sessionId)
+        released.push(current.bindingId)
+      }
+      // Clear publication before awaiting teardown so a reloading Team can
+      // register its fixed set without racing the old bindings.
+      collaboration = undefined
+      for (const sessionId of sessions) {
+        try { await retire(sessionId) } catch { /* binding and tools are already closed */ }
+      }
+      for (const bindingId of released) managedReleasing.delete(bindingId)
+      return { ok: true, value: Object.freeze({ setId: set.setId, releasedBindings: Object.freeze(released) }) }
+    },
     async bindManagedSession(request) {
       if (!record(request)) return fail('INVALID_REQUEST', 'bindManagedSession request must be an object')
       const body = request as Partial<GuardManagedBindRequest>
@@ -699,9 +745,8 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
         return fail('INVALID_REQUEST', 'sessionId, setId, instanceId, teamId, memberId, and role are required bounded strings')
       }
       if (!validGeneration(body.generation)) return fail('INVALID_REQUEST', 'generation must be a nonnegative safe integer')
-      if (!record(body.agent) || !record(body.scope)) return fail('INVALID_REQUEST', 'agent and scope are required')
+      if (!record(body.agent)) return fail('INVALID_REQUEST', 'agent is required')
       const agent = body.agent as Agent
-      const scope = body.scope as HostScope
       if (typeof agent.session?.id !== 'string' || agent.session.id !== body.sessionId) {
         return fail('INVALID_REQUEST', 'agent and sessionId do not identify the same session')
       }
@@ -712,9 +757,8 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       if (hostAgent !== undefined && hostAgent !== agent) {
         return fail('INVALID_REQUEST', 'agent does not match the host session registration')
       }
-      if (typeof agent.ctx?.tools?.register !== 'function' || typeof scope.tools?.setRoot !== 'function' ||
-          typeof activation.prepareManaged !== 'function') {
-        return fail('UNAVAILABLE', 'the agent setup scope cannot install the managed tool root')
+      if (typeof agent.ctx?.tools?.register !== 'function' || typeof agent.ctx?.tools?.setRoot !== 'function') {
+        return fail('UNAVAILABLE', 'the Agent cannot accept the managed tool root and collaboration tools')
       }
       const set = collaboration
       if (set === undefined || set.setId !== body.setId) {
@@ -746,7 +790,7 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       if (selected !== undefined && selected !== managedPresetId) {
         return fail('INVALID_REQUEST', 'the session selected another preset')
       }
-      try { activation.prepareManaged!(scope, agent) } catch (error) {
+      try { activation.prepareManaged!(agent.ctx, agent) } catch (error) {
         return fail('UNAVAILABLE', `could not install the managed tool root: ${error instanceof Error ? error.message : String(error)}`)
       }
       const registeredTools = new Map<string, ManagedToolRegistration>()
@@ -761,23 +805,34 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
         return fail('CONFLICT', `the managed collaboration tool set could not be registered: ${error instanceof Error ? error.message : String(error)}`)
       }
       try {
-        if (composed === undefined) await host.agentPresets.mount(scope, managedPresetId)
+        if (composed === undefined) await host.agentPresets.mount(agent.ctx, managedPresetId)
       } catch (error) {
         for (const entry of registeredTools.values()) { try { entry.dispose() } catch {} }
         return fail('UNAVAILABLE', `could not mount the managed preset: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      const racedId = managedBySession.get(body.sessionId)
+      const raced = racedId === undefined ? undefined : managedBindings.get(racedId)
+      if (raced !== undefined && syncManaged(raced).state === 'active') {
+        for (const entry of registeredTools.values()) { try { entry.dispose() } catch {} }
+        return fail('CONFLICT', 'the session already has an active managed binding')
+      }
+      const racedGeneration = managedLastGeneration.get(body.sessionId)
+      if (racedGeneration !== undefined && body.generation <= racedGeneration) {
+        for (const entry of registeredTools.values()) { try { entry.dispose() } catch {} }
+        return fail('GENERATION_CONFLICT', 'generation must advance when a managed binding is replaced')
       }
       const bindingId = randomUUID()
       const recordValue: ManagedBindingRecord = {
         bindingId, sessionId: body.sessionId, setId: body.setId, presetId: managedPresetId,
         instanceId: body.instanceId, generation: body.generation, teamId: body.teamId, memberId: body.memberId,
         role: body.role, allowedTools, revision: 1, state: 'active', agent, registered: registeredTools,
-        ...(ttl.value === undefined ? {} : { ttlMs: ttl.value, deadline: now() + ttl.value }),
+        ...(ttl.value === undefined ? {} : { ttlMs: ttl.value, deadline: now() + ttl.value, expiresAt: wall() + ttl.value }),
       }
       managedBindings.set(bindingId, recordValue)
       managedBySession.set(body.sessionId, bindingId)
       managedLastGeneration.set(body.sessionId, body.generation)
       scheduleManaged(recordValue)
-      return { ok: true, value: managedView(recordValue, bySession.get(body.sessionId), wall()) }
+      return { ok: true, value: managedView(recordValue, bySession.get(body.sessionId)) }
     },
     async updateManagedSession(request) {
       if (!record(request)) return fail('INVALID_REQUEST', 'updateManagedSession request must be an object')
@@ -811,12 +866,14 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       if (body.role !== undefined && !validBoundedText(body.role, 128)) return fail('INVALID_REQUEST', 'role must be a bounded string')
       let ttlMs = current.ttlMs
       let deadline = current.deadline
-      if (body.ttlMs === null) { ttlMs = undefined; deadline = undefined }
+      let expiresAt = current.expiresAt
+      if (body.ttlMs === null) { ttlMs = undefined; deadline = undefined; expiresAt = undefined }
       else if (body.ttlMs !== undefined) {
         const ttl = validTtl(body.ttlMs)
         if (!ttl.ok) return fail('INVALID_REQUEST', `ttlMs must be an integer in [${MIN_LEASE_TTL_MS}, ${MAX_LEASE_TTL_MS}] or null`)
         ttlMs = ttl.value
         deadline = ttl.value === undefined ? undefined : now() + ttl.value
+        expiresAt = ttl.value === undefined ? undefined : wall() + ttl.value
       }
       const nextRegistered = new Map(current.registered)
       const added: ManagedToolRegistration[] = []
@@ -841,14 +898,14 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
         role: body.role ?? current.role,
         allowedTools,
         revision: current.revision + 1,
-        ttlMs, deadline, registered: nextRegistered,
+        ttlMs, deadline, expiresAt, registered: nextRegistered,
       }
       managedBindings.set(next.bindingId, next)
       for (const [name, entry] of current.registered) {
         if (!allowedTools.includes(name)) { try { entry.dispose() } catch {} }
       }
       scheduleManaged(next)
-      return { ok: true, value: managedView(next, bySession.get(next.sessionId), wall()) }
+      return { ok: true, value: managedView(next, bySession.get(next.sessionId)) }
     },
     async renewManagedSession(request) {
       const ref = managedRef(request)
@@ -860,10 +917,10 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       if (current.state === 'released') return fail('CLOSED', 'managed binding is released')
       if (current.state === 'expired') return fail('EXPIRED', 'managed binding expired')
       if (current.ttlMs === undefined) return fail('INVALID_REQUEST', 'managed binding has no renewal TTL')
-      const next: ManagedBindingRecord = { ...current, deadline: now() + current.ttlMs }
+      const next: ManagedBindingRecord = { ...current, deadline: now() + current.ttlMs, expiresAt: wall() + current.ttlMs }
       managedBindings.set(next.bindingId, next)
       scheduleManaged(next)
-      return { ok: true, value: managedView(next, bySession.get(next.sessionId), wall()) }
+      return { ok: true, value: managedView(next, bySession.get(next.sessionId)) }
     },
     async releaseManagedSession(request) {
       const ref = managedRef(request)
@@ -871,20 +928,20 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       const found = managedBindings.get(ref.bindingId)
       if (found === undefined) return fail('BINDING_NOT_FOUND', 'managed binding not found')
       const current = syncManaged(found)
-      if (current.state !== 'active') return { ok: true, value: managedView(current, undefined, wall()) }
+      if (current.state !== 'active') return { ok: true, value: managedView(current, undefined) }
       if (managedReleasing.has(current.bindingId)) return fail('CONFLICT', 'managed binding is releasing')
       managedReleasing.add(current.bindingId)
       clearManagedTimer(current.bindingId)
       const next: ManagedBindingRecord = {
         ...current, state: 'released', revision: current.revision + 1,
-        ttlMs: undefined, deadline: undefined, registered: new Map(), allowedTools: Object.freeze([]),
+        ttlMs: undefined, deadline: undefined, expiresAt: undefined, registered: new Map(), allowedTools: Object.freeze([]),
       }
       managedBindings.set(next.bindingId, next)
       dropCollaboration(current)
       closeManagedResourceLease(next)
       try { await retire(next.sessionId) } catch { /* state remains released and closed */ }
       finally { managedReleasing.delete(next.bindingId) }
-      return { ok: true, value: managedView(next, undefined, wall()) }
+      return { ok: true, value: managedView(next, undefined) }
     },
     async statusManagedSession(request) {
       const ref = managedRef(request)
@@ -892,7 +949,7 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       const found = managedBindings.get(ref.bindingId)
       if (found === undefined) return fail('BINDING_NOT_FOUND', 'managed binding not found')
       const current = syncManaged(found)
-      return { ok: true, value: managedView(current, bySession.get(current.sessionId), wall()) }
+      return { ok: true, value: managedView(current, bySession.get(current.sessionId)) }
     },
   }
   return Object.freeze({
@@ -904,7 +961,7 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
         if (binding.state === 'active') {
           const next: ManagedBindingRecord = {
             ...binding, state: 'released', revision: binding.revision + 1,
-            allowedTools: Object.freeze([]), ttlMs: undefined, deadline: undefined, registered: new Map(),
+            allowedTools: Object.freeze([]), ttlMs: undefined, deadline: undefined, expiresAt: undefined, registered: new Map(),
           }
           managedBindings.set(binding.bindingId, next)
           dropCollaboration(binding)

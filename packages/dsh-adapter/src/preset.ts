@@ -281,11 +281,14 @@ export async function registerPreset(
     tools: ctx.tools,
     on,
   }
+  let managedNative: ReadonlyMap<string, object> = new Map()
   const reader = createReader(readerHost, id, product, authorizeWeb, programs, backendType,
-    variant === 'managed' ? managedReaderPolicy(managedResolver as ManagedResolverHost) : undefined)
+    variant === 'managed' ? managedReaderPolicy(managedResolver as ManagedResolverHost) : undefined,
+    variant === 'managed'
+      ? () => createManagedRoot(managedResolver as ManagedResolverHost, () => managedNative, undefined)
+      : undefined)
 
   let claim: Claim | undefined
-  let managedNative: ReadonlyMap<string, object> = new Map()
   const managedRoots = new Map<Agent, () => void>()
   const installManagedRoot = (scope: HostScope, agent: Agent): void => {
     if (managedRoots.has(agent)) return
@@ -400,6 +403,7 @@ export async function registerPreset(
     const native = await acquireNative(ctx, id, programs)
     if (!open) throw new Error('registration disposed')
     managedNative = new Map([[ 'read', native.read as object ], ...native.definitions])
+    reader.installManagedRoot?.()
     reader.install(native.read, native.definitions)
     selectedHook = requireRelease(
       ctx.on('agent-preset/selected', (agentId: string, selection?: unknown) => {

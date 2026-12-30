@@ -1,0 +1,10 @@
+{
+  "name": "dsh-p5-host",
+  "private": true,
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-agent-loop-testkit": "0.3.0-rc.1"
+  },
+  "description": "Pinned DSH host plus agent-loop testkit for the P5 managed-session real-host contract test",
+  "version": "0.0.0"
+}

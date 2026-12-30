@@ -504,6 +504,14 @@ function createActivationRouter(host: Host, ordinary: GuardHostActivation, manag
     throw new Error('guard session does not select a registered Guard preset')
   }
   const pickAgent = (agent: Agent): GuardHostActivation => pick(agent.session.id)
+  const forAgent = (agent: Agent): GuardHostActivation => {
+    let selected: unknown
+    try { selected = host.agentPresets.presetForSession(agent.session) } catch { selected = undefined }
+    const header = agent.session.header?.agentPreset
+    if (selected === managed.id || header === managed.id) return managed
+    if (selected === ordinary.id || header === ordinary.id) return ordinary
+    throw new Error('guard session does not select a registered Guard preset')
+  }
   const close = async (): Promise<void> => {
     const results = await Promise.allSettled([ordinary.close(), managed.close()])
     const failed = results.find(result => result.status === 'rejected')
@@ -512,8 +520,8 @@ function createActivationRouter(host: Host, ordinary: GuardHostActivation, manag
   return Object.freeze({
     id: ordinary.id,
     presetIds,
-    setup: ordinary.setup,
-    attach: ordinary.attach,
+    setup(scope: HostScope, agent: Agent, resolve: (agent: Agent) => Binding) { return forAgent(agent).setup(scope, agent, resolve) },
+    attach(agent: Agent, resolve: (agent: Agent) => Binding) { forAgent(agent).attach(agent, resolve) },
     revoke(agent: Agent) { pickAgent(agent).revoke(agent) },
     async retire(agent: Agent) { await pickAgent(agent).retire(agent) },
     async ready(agent: Agent) { await pickAgent(agent).ready?.(agent) },
@@ -551,13 +559,9 @@ export function apply(ctx: Lifecycle, pluginConfig?: unknown) {
   let activation: GuardHostActivation | undefined
   let service: { dispose(): void } | undefined
   let officer: { dispose(): Promise<void> } | undefined
-  let releaseAgentCreated: (() => void) | undefined
   let officerHub: OfficerHub | undefined
   const release = async () => {
     if (active.get(ctx) === incarnation) active.delete(ctx)
-    const agentCreated = releaseAgentCreated
-    releaseAgentCreated = undefined
-    try { agentCreated?.() } catch {}
     const hubRuntime = officerHub
     officerHub = undefined
     try { hubRuntime?.dispose() } catch {}
@@ -600,33 +604,24 @@ export function apply(ctx: Lifecycle, pluginConfig?: unknown) {
     const managedResolver = createManagedResolverHost()
     const ordinaryRegistration = await registerPreset(host, 'guard', authorizeWeb, deps.programs, deps.askOfficer, deps.reportOfficer)
     let managedRegistration: Registration | undefined
+    let ordinaryActivation: GuardHostActivation | undefined
+    let managedActivation: GuardHostActivation | undefined
     try {
       managedRegistration = await registerPreset(
         host, 'guard', authorizeWeb, deps.programs, deps.askOfficer, deps.reportOfficer,
         'managed', managedResolver,
       )
-      const ordinary = await activateGuard(host, deps, ordinaryRegistration)
-      const managed = await activateGuard(host, deps, managedRegistration, 'managed')
-      activation = createActivationRouter(host, ordinary, managed)
+      ordinaryActivation = await activateGuard(host, deps, ordinaryRegistration)
+      managedActivation = await activateGuard(host, deps, managedRegistration, 'managed')
+      activation = createActivationRouter(host, ordinaryActivation, managedActivation)
     } catch (error) {
-      try { await managedRegistration?.dispose() } catch {}
-      try { await ordinaryRegistration.dispose() } catch {}
+      try { await managedActivation?.close() } catch {}
+      try { await ordinaryActivation?.close() } catch {}
+      if (managedActivation === undefined) { try { await managedRegistration?.dispose() } catch {} }
+      if (ordinaryActivation === undefined) { try { await ordinaryRegistration.dispose() } catch {} }
       throw error
     }
     if (active.get(ctx) !== incarnation) { await activation.close(); return }
-    const prepareIfManaged = (agent: Agent): void => {
-      try {
-        if (!record(agent.session)) return
-        const selected = host.agentPresets.presetForSession(agent.session)
-        if (selected !== MANAGED_PRESET_ID && agent.session.header.agentPreset !== MANAGED_PRESET_ID) return
-        activation?.prepareManaged?.(agent.ctx, agent)
-      } catch {}
-    }
-    const listening = host.on('agent/created', event => {
-      if (record(event) && record(event.agent)) prepareIfManaged(event.agent as Agent)
-    })
-    releaseAgentCreated = listening as () => void
-    for (const agent of host.agents.list?.() ?? []) prepareIfManaged(agent)
     const configured = pluginConfig === undefined ? undefined : (record(pluginConfig) ? pluginConfig.officer : undefined)
     const askConfig = pluginConfig === undefined ? undefined : (record(pluginConfig) ? pluginConfig.officerAsk : undefined)
     let createdOfficer

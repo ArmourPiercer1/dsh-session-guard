@@ -21,7 +21,7 @@ const APPROVAL_WINDOW_MS = 120_000
 const APPROVAL_EXECUTION_WINDOW_MS = 30 * 60_000
 
 export type Reader = {
-  provider: object; install(native: unknown, programs: ReadonlyMap<string, object>): void; ready(agent: Agent): Promise<void>;
+  provider: object; installManagedRoot?: () => void; install(native: unknown, programs: ReadonlyMap<string, object>): void; ready(agent: Agent): Promise<void>;
   bind(agent: Agent, source: Binding, creating: boolean): void
   owns(agent: Agent): boolean; revoke(agent: Agent): void
   stopped(agent: Agent): Promise<void>; suspend(): Promise<void>; close(): void
@@ -52,7 +52,7 @@ function quiet(value: unknown): void {
 }
 function proceed(value: unknown): unknown { return typeof value === 'function' ? (value as () => unknown)() : undefined }
 
-export function createReader(ctx: Host, id: string, product: Product, authorizeWeb?: WebPolicy, programs?: Installation, backendType = id, managed?: ManagedReaderPolicy): Reader {
+export function createReader(ctx: Host, id: string, product: Product, authorizeWeb?: WebPolicy, programs?: Installation, backendType = id, managed?: ManagedReaderPolicy, managedRoot?: () => object): Reader {
   if (!id) throw new Error('invalid managed reader')
   if (authorizeWeb !== undefined && typeof authorizeWeb !== 'function') throw new Error('invalid web policy')
   const calls = webLifetime(), machines = nativeLifetime(programs)
@@ -68,6 +68,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
   const pins = new WeakMap<Lease, () => void>()
   let suspended = false, closed = false, applied = false, enabled = false, sequence = 0
   let generation: Generation | undefined, native: { value: unknown } | undefined
+  let installManagedRoot: (() => void) | undefined
   let stopGuard: unknown, stopExecute: unknown, stopPreStep: unknown, stopPreExecute: unknown, stopResult: unknown
 
   const { runtime, ordinary, handoff, handedOff, ours } = presetBinding(ctx, id, product, () => generation)
@@ -525,6 +526,14 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
   function apply(owner: Owner): void {
     if (closed || suspended || applied) throw new Error('managed reader already applied')
     applied = true
+    if (managedRoot !== undefined) {
+      const ownerTools = owner.tools
+      installManagedRoot = () => {
+        const setRoot = ownerTools?.setRoot
+        if (typeof setRoot !== 'function') throw new Error('managed reader requires the public tool root')
+        setRoot.call(ownerTools, managedRoot())
+      }
+    }
     const state = { active: true }, number = ++sequence
     const fs: ManagedFs = Object.freeze({
       ...fileChanges(ctx.fs, () => {
@@ -682,6 +691,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     await lease.native.ready()
     if (!validLease(agent, lease)) throw new Error('managed binding changed')
   }
-  const provider = Object.freeze(programs?.bash ? { inject: ['terminals'], apply } : { apply })
-  return Object.freeze({ provider, install, bind, owns, ready, revoke, stopped, suspend, close })
+  const inject = [...(programs?.bash ? ['terminals'] : []), ...(managedRoot === undefined ? [] : ['tools'])]
+  const provider = Object.freeze(inject.length === 0 ? { apply } : { inject, apply })
+  return Object.freeze({ provider, ...(managedRoot === undefined ? {} : { installManagedRoot: () => installManagedRoot?.() }), install, bind, owns, ready, revoke, stopped, suspend, close })
 }

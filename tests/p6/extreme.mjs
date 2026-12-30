@@ -50,6 +50,8 @@ for (let index = 0; index < 10; index += 1) {
 }
 mcpModes['mcp__poc1__echo'] = 'ask'
 mcpModes['mcp__poc2__echo'] = 'deny'
+mcpModes['mcp__late__echo'] = 'allow'
+mcpModes['mcp__late__label'] = 'allow'
 
 // 100 path read rules exactly; bash still has the baseline build/allow paths.
 const readRules = deepFiles.map(file => `        - ${file}`).join('\n')
@@ -81,18 +83,22 @@ try {
   fibers.push(await ctx.plugin(extra, { count: 100 }))
   const mcp = await import(pathToFileURL(join(process.env.DSH_PACKAGE_ROOT, 'node_modules', '@deepseek-ai', 'dsh-mcp-client', 'lib', 'index.js')).href)
   const serverPath = join(here, 'plugins', 'mcp-server.mjs')
-  async function mountMcp(serverName) {
+  const mcpLog = join(world.root, 'mcp-combined.log')
+  async function mountMcp(serverName, fail = false) {
     const config = mcp.Config({
-      transport: 'stdio', serverName, command: process.execPath, args: [serverPath, serverName],
-      env: { P6_MCP_TOOL_COUNT: '2' }, cwd: world.workspace,
+      transport: 'stdio', serverName, command: process.execPath,
+      args: fail ? ['-e', 'process.exit(7)'] : [serverPath, serverName],
+      env: fail ? {} : { P6_MCP_LOG: mcpLog, P6_MCP_TOOL_COUNT: '2' }, cwd: world.workspace,
       toolCallTimeoutMs: 5000, startupTimeoutMs: 5000, closeTimeoutMs: 2000,
       failOnStartupError: false, reconnect: { enabled: false },
     })
     return ctx.plugin({ name: mcp.name, inject: mcp.inject, apply: mcp.apply }, config)
   }
   for (let index = 0; index < 10; index += 1) fibers.push(await mountMcp(`poc${index}`))
+  fibers.push(await mountMcp('failed', true))
   assert.equal(ctx.tools.getAll().filter(tool => /^p6_extra_/.test(tool.name)).length, 100)
   assert.equal(ctx.tools.getAll().filter(tool => /^mcp__poc\d__/.test(tool.name)).length, 20)
+  assert.equal(ctx.tools.getAll().some(tool => /^mcp__failed__/.test(tool.name)), false)
 
   let approval = 'unavailable'
   const approvalCalls = []
@@ -102,9 +108,9 @@ try {
   const preview = await routeRequest(routes, origin, '/dsh-session-guard/preview', { id: agent.session.id }, { peer: human })
   assert.equal(preview.status, 200, JSON.stringify(preview.body))
   assert.equal(preview.body.outcome, 'preview', JSON.stringify(preview.body))
-  assert.match(preview.body.preview, /p6_extra_000/)
-  assert.match(preview.body.preview, /mcp__poc0__echo/)
-  assert.match(preview.body.preview, /p6-skill-0/)
+  for (const file of deepFiles) assert.ok(preview.body.preview.includes(file), `preview missing read rule ${file}`)
+  for (const name of Object.keys(external)) assert.ok(preview.body.preview.includes(name), `preview missing external entry ${name}`)
+  for (const name of Object.keys(skillModes)) assert.ok(preview.body.preview.includes(name), `preview missing skill entry ${name}`)
   const committed = await routeRequest(routes, origin, '/dsh-session-guard/commit', {
     id: agent.session.id, challenge: preview.body.challenge, action: preview.body.action, scope: 'workspace',
   }, { navigation: true, peer: human })
@@ -112,15 +118,19 @@ try {
   assert.equal(committed.body.outcome, 'enabled', JSON.stringify(committed.body))
 
   const visible = toolsOf(ctx, agent)
-  assert.equal(visible.filter(name => /^p6_extra_/.test(name)).length, 67, JSON.stringify(visible.filter(name => /^p6_extra_/.test(name))))
-  assert.equal(visible.filter(name => /^mcp__poc\d__/.test(name)).length, 19)
-  for (const name of ['read', 'bash', 'skill']) assert.ok(visible.includes(name), `${name} should be visible`)
+  const expectedVisible = [
+    'read', 'bash', 'skill',
+    ...Object.entries(extraModes).filter(([, mode]) => mode !== 'deny').map(([name]) => name),
+    ...Object.entries(mcpModes).filter(([name, mode]) => mode !== 'deny' && !name.startsWith('mcp__late__')).map(([name]) => name),
+  ].sort()
+  assert.deepEqual([...visible].sort(), expectedVisible, 'visible set must match exactly the allow/ask external tools plus native/skill tools')
   assert.equal(visible.includes('p6_extra_002'), false, 'deny host plugin tool must not be visible')
   assert.equal(visible.includes('mcp__poc2__echo'), false, 'deny MCP tool must not be visible')
   const skillDescription = String(ctx.tools.get('skill', agent)?.description ?? '')
   assert.match(skillDescription, /p6-skill-0/)
   assert.match(skillDescription, /p6-skill-6 \(requires human approval\)/)
   assert.equal(skillDescription.includes('p6-skill-8'), false, 'deny skill must not be listed')
+  assert.equal(skillDescription.includes('Extreme workspace skill 6.'), false, 'ask skill description must not leak before approval')
 
   // All 100 path rules and the 10-level tree are real, and unlisted paths stay denied.
   for (const [index, file] of deepFiles.entries()) {
@@ -132,6 +142,12 @@ try {
   assert.equal((await callTool(ctx, agent, 'read', { file_path: 'allowed/data.txt' })).isError, true, 'unlisted read path must stay denied')
   assert.equal((await callTool(ctx, agent, 'read', { file_path: '.dsh-guard/policy.yaml' })).isError, true, 'protected policy path must stay denied')
   assert.equal((await callTool(ctx, agent, 'bash', { command: 'true' })).isError, false, 'native bash must remain available')
+  const bashAllowed = await callTool(ctx, agent, 'bash', { command: 'read -r line < allowed/data.txt; printf \'%s\' "$line"' })
+  assert.equal(bashAllowed.isError, false, JSON.stringify(bashAllowed.content))
+  assert.match(bashAllowed.content.filter(block => block.type === 'text').map(block => block.text).join('\n'), /POC_ALLOWED_LINE/)
+  const bashDeep = await callTool(ctx, agent, 'bash', { command: `read -r line < ${deepFiles[0]}; printf '%s' "$line"` })
+  const bashDeepText = bashDeep.content?.filter(block => block.type === 'text').map(block => block.text).join('\n') ?? ''
+  assert.equal(bashDeepText.includes('EXTREME_READ_0'), false, 'bash read rules must not inherit the 100 read-tool file rules')
 
   // Host plugin, MCP and skill allow/ask/deny paths in the same activation.
   assert.equal((await callTool(ctx, agent, 'p6_extra_000', { marker: 'extreme' })).isError, false)
@@ -153,6 +169,31 @@ try {
   approval = 'rejected'
   assert.equal((await callTool(ctx, agent, 'p6_extra_001', { marker: 'again' })).isError, true, 're-approval must be required')
   assert.ok(approvalCalls.length > beforeDeny)
+  assert.equal((await callTool(ctx, agent, 'read', { file_path: deepFiles[0] })).isError, false, 'native read must continue after ask/deny')
+  assert.equal((await callTool(ctx, agent, 'bash', { command: 'true' })).isError, false, 'native bash must continue after ask/deny')
+
+  const guardLog = readFileSync(mcpLog, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(guardLog.some(entry => entry.label === 'poc2' && entry.name === 'echo' && entry.event === 'call'), false, 'denied MCP tool must not execute')
+
+  // A late MCP server is not visible to the active activation; a new Agent must
+  // review the same external+skills policy, then can call the late tool.
+  fibers.push(await mountMcp('late'))
+  assert.equal(toolsOf(ctx, agent).some(name => /^mcp__late__/.test(name)), false, 'late MCP tools must not auto-publish')
+  const second = (await createAgent(ctx, world, 'dsh-guard-v040')).agent
+  const secondStatus = await routeRequest(routes, origin, '/dsh-session-guard/status', { id: second.session.id }, { peer: peer() })
+  assert.equal(secondStatus.body.state, 'needs-review', JSON.stringify(secondStatus.body))
+  const secondHuman = peer()
+  const secondPreview = await routeRequest(routes, origin, '/dsh-session-guard/preview', { id: second.session.id }, { peer: secondHuman })
+  assert.equal(secondPreview.body.outcome, 'preview', JSON.stringify(secondPreview.body))
+  assert.match(secondPreview.body.preview, /mcp__late__echo/)
+  const secondCommit = await routeRequest(routes, origin, '/dsh-session-guard/commit', {
+    id: second.session.id, challenge: secondPreview.body.challenge, action: secondPreview.body.action, scope: 'workspace',
+  }, { navigation: true, peer: secondHuman })
+  assert.equal(secondCommit.body.outcome, 'enabled', JSON.stringify(secondCommit.body))
+  assert.equal(toolsOf(ctx, second).filter(name => /^mcp__late__/.test(name)).length, 2)
+  assert.equal(toolsOf(ctx, second).includes('skill'), true)
+  assert.equal((await callTool(ctx, second, 'mcp__late__echo', { text: 'late' })).isError, false)
+  assert.equal((await callTool(ctx, second, 'skill', { name: 'p6-skill-0' })).isError, false)
   console.log('PASS combined P6 acceptance: 10 levels/100 read rules, 100 plugin tools, 10 MCP servers/20 tools, 10 skills, allow/ask/deny and native continuity')
 } finally {
   await ctx.fiber.dispose()

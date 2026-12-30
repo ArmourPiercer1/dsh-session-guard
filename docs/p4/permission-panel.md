@@ -44,10 +44,12 @@ F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误�
 - 自动 ask 的 envelope 含 `askId`、`tool`、`effects`、`summary`、`reason`、`details`、`workspace`、`policyRevision`、`trustRevision`（Guard 回调从 activation details 取得）、`allowedPaths`、`checkItems`、`skills`、`callId`；hub 状态含 kind/state/decision/settledBy。
 - 决定绑定：Officer approve 尝试同一 approval request 的 allow-once/consume；reject 拒绝；escalate、超时、取消、错误或已有 active Officer review 时回退宿主 approval 卡片（不绕过用户决定）。用户可在面板对运行中的自动 ask 接管为 Approve/Reject/Hand to me；接管会改变实际工具批准结果。
 - 产品面板区分「手工建议审查」与「ask-bound 审查」：后者显示工具、effects、policy/trust revision、允许路径和摘要；手工审查仍显式 advisory。
-- P1 真实宿主测试新增自动 ask：`glob` 配置为 Officer 委托，Officer 子 Agent 结构化批准后工具执行；另一次 `glob` 请求由用户接管拒绝，实际工具调用被拒，等待 5 秒后迟到模型结果未覆盖。P1 ordinary 当前 **59 项**通过；P2 gate 31 项仍证明未委托 ask 走宿主批准卡片。
+- P1 真实宿主测试新增自动 ask：`glob` 配置为 Officer 委托，Officer 子 Agent 结构化批准后工具执行；另一次 `glob` 请求由用户接管拒绝，实际工具调用被拒，等待 5 秒后迟到模型结果未覆盖。P1 ordinary 当前 **60 项**通过；P2 gate 31 项仍证明未委托 ask 走宿主批准卡片。
+
+- **右侧栏权限面板**：`guardClient` 注入 `sidebarRightTabs`，注册 `sidebar.right.pane.tab`/`.title` 与 guide 入口 `会话权限控制`/`Session permission control`，使用同一 Panel；原 `conversation.input.dock` 仍保留作紧凑入口以保持 P1/P2 基线，两处同时打开时各自轮询同一会话状态。P1 真实 Firefox 点击 Open right sidebar 并打开该面板。
 
 - **Officer 人工审查（进度/接管）**：owner 路由 `/dsh-session-guard/officer/state|start|takeover|cancel`（沿用 owner/human peer 与 binding 校验）驱动 P3 `guardOfficer` 服务；面板在 Officer 可用时显示「交给 Officer 审查」，可填标题、检查项、允许路径、技能；审查中显示状态并可 Approve/Reject/Hand to me/取消；完成显示决定/理由/证据/不确定性；任务仅存在内存并随清理取消。页面常驻提示：这是**建议性**审查，不绑定任何审批请求，不会批准/拒绝/执行工具，决定文本仍不可信。真实 Firefox（P1）验证了结构化批准、延迟 5s 结果下的用户接管及等待后迟到结果不覆盖、用户取消、页面 advisory 告警；当前**不是**自动把 P2 ask 按类型路由到 Officer，也不是 Officer 设置持久化。取消显示为已撤回，timeout 显示已过期，human-takeover/officer-error/officer-unavailable 有本地化；allowedPaths 无效路径返回 bounded 错误，不再带 raw ENOENT 路径。
-- 测试：`tests/p1/guard/config.test.ts` 覆盖候选规则变化、缺失文件、候选不得进入 trust、policy 读写/冲突/初始创建；`tests/p1/ordinary.mjs` 覆盖 policy read、候选有效/无效/不同规则/不写盘/未绑定/过期版本、CAS save 冲突、成功写入、一次性 token 重放、普通 fetch 保存被 403、隐藏 iframe/用户手势保存、source symlink 拒绝、产品编辑器预览/逐行 diff/save/重信任、共享工作区范围警告、缺失文件从面板创建初始策略（含模板全文和 0700/0600 权限）以及 Officer UI 的批准/接管。P1 ordinary 当前 **59 项**通过（含自动 ask 批准与用户接管/拒绝、Officer advisory、延迟接管、取消、自动 envelope 展示）。同 root 第二个会话的自动撤权真实宿主回归尚未补。
+- 测试：`tests/p1/guard/config.test.ts` 覆盖候选规则变化、缺失文件、候选不得进入 trust、policy 读写/冲突/初始创建；`tests/p1/ordinary.mjs` 覆盖 policy read、候选有效/无效/不同规则/不写盘/未绑定/过期版本、CAS save 冲突、成功写入、一次性 token 重放、普通 fetch 保存被 403、隐藏 iframe/用户手势保存、source symlink 拒绝、产品编辑器预览/逐行 diff/save/重信任、共享工作区范围警告、缺失文件从面板创建初始策略（含模板全文和 0700/0600 权限）以及 Officer UI 的批准/接管。P1 ordinary 当前 **60 项**通过（含自动 ask 批准与用户接管/拒绝、Officer advisory、延迟接管、取消、自动 envelope 展示、右侧栏权限面板）。同 root 第二个会话的自动撤权真实宿主回归尚未补。
 - 独立审查 `.artifacts/research/review-p4b.md`（候选基础）残余 Blocker 0；新增 save 的审查 `.artifacts/research/review-p4b-save.md` 结论残余 Blocker 0但列出 NH1/NH2/NH3：
   - NH1 已修：save 改为 navigation/隐藏 iframe 手势，P1 加普通 fetch 403 和 iframe 成功保存断言；
   - NH2 代码已修：save 成功后调用端内 workspace invalidation，并清理同 root 其他会话的 route pending/records、取消旧 trust pending；真实双会话/长运行 PTY 回归仍待补；
@@ -74,7 +76,7 @@ F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误�
 
 ## 尚未完成
 
-- 右侧栏 `sidebarRightTabs` 入口和权限面板（当前面板仍是 `conversation.input.dock` 中的既有 Guard 组件）。
+- 右侧栏/输入 dock 双面板共享会话状态的一致性与 O(n) 轮询去重（两者同时打开时可能各自请求/各自 notice）；P1 已打开右侧栏但未做双面板操作一致性测试。
 - 信任作用域：仅本会话与保存到工作区的区分；当前仅有共享工作区范围警告/受影响会话列表，同 root 其他/新会话仍可能继承已确认工作区策略；需要 scope 决策和测试。
 - 工作区级保存重启后的行为、同 root 第二个会话/长运行 PTY 自动撤权真实回归。
 - P2 ask 自动路由已通过 `officerAsk` 静态 profile 配置和共享 hub 实现；仍需面板设置持久化、按 effect/更细粒度配置、队列、跨进程 registry、以及完整自动 ask 失败/超时/取消回退的负例真实宿主测试。人工 Officer 审查/进度/接管 UI 仍为 advisory。

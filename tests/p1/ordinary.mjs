@@ -471,6 +471,22 @@ tools:
   await createConfirm.click()
   await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
   check('p1-policy-create-trusted', true, 'initial policy required and completed refresh confirmation')
+  const ensureGuardSidebar = async () => {
+    const visible = async () => await page.locator('[data-dsh-session-guard-sidebar]').isVisible().catch(() => false)
+    if (await visible()) return true
+    const open = page.getByRole('button', { name: /Open right sidebar/i })
+    if (await open.count() && await open.first().isVisible().catch(() => false)) { await open.first().click(); await wait(400) }
+    if (await visible()) return true
+    const guide = page.getByText(/Session permission control|会话权限控制/i)
+    if (await guide.count() && await guide.first().isVisible().catch(() => false)) { await guide.first().click(); await wait(400) }
+    if (await visible()) return true
+    const newTab = page.getByRole('button', { name: /New tab/i })
+    if (await newTab.count() && await newTab.first().isVisible().catch(() => false)) { await newTab.first().click(); await wait(300) }
+    const guideAgain = page.getByText(/Session permission control|会话权限控制/i)
+    if (await guideAgain.count() && await guideAgain.first().isVisible().catch(() => false)) { await guideAgain.first().click(); await wait(400) }
+    return await visible()
+  }
+  check('p1-guard-right-sidebar-panel', await ensureGuardSidebar(), 'session permissions open in the host right sidebar')
 } catch (error) {
   check('p1-fatal', false, error?.stack ?? String(error))
 } finally {

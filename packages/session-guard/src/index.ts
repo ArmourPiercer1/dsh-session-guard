@@ -533,9 +533,16 @@ export function apply(ctx: Lifecycle, pluginConfig?: unknown) {
 }
 
 export function guardClient(load: (id: string) => unknown): {
-  inject: ['slots']; apply: (ctx: { slots: { inject: (name: string, register: () => unknown) => void; register: (
-    options: { name: string; id: string; order: number }, component: (props: { sessionId?: string }) => unknown,
-  ) => unknown } }) => void
+  inject: ['slots', 'sidebarRightTabs']; apply: (ctx: {
+    effect: (start: () => () => void) => unknown
+    slots: { inject: (name: string, register: () => unknown) => void; register: (
+      options: { name: string; id?: string; key?: string; order?: number }, component: (props: { sessionId?: string }) => unknown,
+    ) => unknown }
+    sidebarRightTabs: { register: (definition: {
+      id: string; kind: string; title: () => string
+      guide?: readonly { id: string; order: number; title: () => string; description?: () => string }[]
+    }) => () => void }
+  }) => void
 } {
   type StatusState = 'hidden' | 'paused' | 'trusted' | 'needs-review' | 'changed'
   type StatusReply = { state: StatusState; id: string; reason?: string }
@@ -1086,8 +1093,20 @@ export function guardClient(load: (id: string) => unknown): {
       ) : null,
     )
   }
-  return { inject: ['slots'], apply(ctx) {
+  return { inject: ['slots', 'sidebarRightTabs'], apply(ctx) {
     const name = 'conversation.input.dock'
     ctx.slots.inject(name, () => ctx.slots.register({ name, id: 'session-guard', order: 10 }, ({ sessionId }) => h(Panel, { sessionId, key: sessionId ?? '' })))
+    const sidebarId = 'dsh-session-guard-permissions', kind = 'dsh-session-guard'
+    const labels = () => String(document.documentElement.lang || navigator.language || '').trim().toLowerCase().startsWith('zh')
+      ? { title: '会话权限控制', description: '权限、配置与 Officer 审查' }
+      : { title: 'Session permission control', description: 'Permissions, configuration and Officer reviews' }
+    ctx.effect(() => ctx.sidebarRightTabs.register({
+      id: sidebarId, kind, title: () => labels().title,
+      guide: [{ id: 'dsh-session-guard-guide', order: 40, title: () => labels().title, description: () => labels().description }],
+    }))
+    ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: sidebarId },
+      ({ sessionId }) => h('div', { 'data-dsh-session-guard-sidebar': '' }, h(Panel, { sessionId, key: sessionId ?? '' }))))
+    ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: sidebarId },
+      () => h('span', null, labels().title)))
   } }
 }

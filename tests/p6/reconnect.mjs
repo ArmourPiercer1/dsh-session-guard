@@ -60,13 +60,16 @@ try {
   const initialized = events().filter(entry => entry.event === 'initialize')
   const secondPid = initialized[1].pid
   assert.notEqual(secondPid, firstPid, 'reconnect must start a new server process')
-  await waitFor(() => ctx.tools.get('mcp__poc0__echo', agent) !== beforeTool, 5000)
+  assert.equal(await waitFor(() => ctx.tools.get('mcp__poc0__echo', agent) !== beforeTool, 5000), true, 'reconnected tool definition did not become visible')
   assert.notEqual(ctx.tools.get('mcp__poc0__echo', agent), beforeTool, 'reconnected tool must be a new definition object')
 
   // Active activation keeps its old pinned definitions: same-named tools refuse,
   // native read and the trusted state continue.
+  assert.equal(toolsOf(ctx, agent).includes('mcp__poc0__echo'), true, 'old activation must still see the same-named reconnected tool')
   const after = await callTool(ctx, agent, 'mcp__poc0__echo', { text: 'after' })
   assert.equal(after.isError, true, 'a reconnected definition must not be used by the old activation')
+  const afterText = after.content?.filter(block => block.type === 'text').map(block => block.text).join('\n') ?? ''
+  assert.match(afterText, /managed tool not enabled/, 'denial must come from Guard definition identity, not an unknown-tool/transport failure')
   assert.equal(events().some(entry => entry.event === 'call' && entry.label === 'poc0' && entry.name === 'echo' && entry.args?.text === 'after'), false, 'denied old activation call must not reach the reconnected server')
   assert.equal((await callTool(ctx, agent, 'read', { file_path: 'allowed/data.txt' })).isError, false, 'native read must continue after reconnect')
   const status = await routeRequest(routes, origin, '/dsh-session-guard/status', { id: agent.session.id }, { peer: peer() })
@@ -79,6 +82,8 @@ try {
   const secondHuman = peer()
   const secondPreview = await routeRequest(routes, origin, '/dsh-session-guard/preview', { id: second.session.id }, { peer: secondHuman })
   assert.equal(secondPreview.body.outcome, 'preview', JSON.stringify(secondPreview.body))
+  assert.match(secondPreview.body.preview, /mcp__poc0__echo：允许/)
+  assert.equal(secondPreview.body.preview.includes('mcp__poc0__echo：允许（当前不可用）'), false, 'reconnected tool must be shown as currently available in the new activation preview')
   const secondCommit = await routeRequest(routes, origin, '/dsh-session-guard/commit', {
     id: second.session.id, challenge: secondPreview.body.challenge, action: secondPreview.body.action, scope: 'workspace',
   }, { navigation: true, peer: secondHuman })

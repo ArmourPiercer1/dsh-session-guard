@@ -172,7 +172,7 @@ export async function trust(ctx, routes, origin, sessionId) {
   assert.equal(preview.status, 200, JSON.stringify(preview.body))
   assert.equal(preview.body.outcome, 'preview', JSON.stringify(preview.body))
   const commit = await routeRequest(routes, origin, '/dsh-session-guard/commit', {
-    id: sessionId, challenge: preview.body.challenge, action: preview.body.action,
+    id: sessionId, challenge: preview.body.challenge, action: preview.body.action, scope: 'workspace',
   }, { navigation: true, peer: p })
   assert.equal(commit.status, 200, JSON.stringify(commit.body))
   assert.equal(commit.body.outcome, 'enabled', JSON.stringify(commit.body))

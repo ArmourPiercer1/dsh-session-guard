@@ -12,7 +12,7 @@ function humanPeer(overrides = {}) {
 
 function harness(options = {}) {
   const context = {
-    trusted: false, beginCalls: 0, acceptCalls: 0, cancelCalls: 0, detailsCalls: 0, invalidated: 0,
+    trusted: false, beginCalls: 0, acceptCalls: 0, cancelCalls: 0, detailsCalls: 0, invalidated: 0, acceptedScopes: [],
     detailsError: false, detailsPreview: 'effective permissions',
   }
   const challenge = Object.freeze({ token: 'route-test-token', preview: 'candidate preview', digest: 'digest-test', expires: Date.now() + 60_000 })
@@ -24,8 +24,9 @@ function harness(options = {}) {
   const activation = {
     id: PRESET, owns: () => context.trusted, ready: async () => {},
     begin: () => { context.beginCalls += 1; return challenge },
-    accept: (_id, candidate) => {
+    accept: (_id, candidate, scope) => {
       context.acceptCalls += 1
+      context.acceptedScopes.push(scope)
       if (candidate !== challenge) throw new Error('stale challenge')
       context.trusted = true
     },
@@ -34,7 +35,7 @@ function harness(options = {}) {
     details: () => {
       context.detailsCalls += 1
       if (context.detailsError) throw new Error('details unavailable')
-      return { trustRevision: 1, preview: context.detailsPreview, digest: 'effective-digest' }
+      return { trustRevision: 1, preview: context.detailsPreview, digest: 'effective-digest', scope: 'workspace' }
     },
     validatePolicy: () => { throw new Error('not needed by negative route tests') },
     invalidateWorkspace: () => { context.invalidated += 1 },
@@ -124,7 +125,7 @@ test('details does not discard a pending preview and commit still uses its origi
   assert.equal(details.status, 200)
   assert.equal(details.body.outcome, 'details')
   const commit = await h.request('/dsh-session-guard/commit', {
-    id: SESSION, challenge: preview.body.challenge, action: preview.body.action,
+    id: SESSION, challenge: preview.body.challenge, action: preview.body.action, scope: 'workspace',
   }, { peer, navigation: true })
   assert.equal(commit.status, 200)
   assert.equal(commit.body.outcome, 'enabled')
@@ -135,7 +136,7 @@ test('details does not discard a pending preview and commit still uses its origi
   const anotherPreview = await h.request('/dsh-session-guard/preview', { id: SESSION }, { peer: otherPeer })
   assert.equal(anotherPreview.status, 200)
   const noPage = await h.request('/dsh-session-guard/commit', {
-    id: SESSION, challenge: preview.body.challenge, action: preview.body.action,
+    id: SESSION, challenge: preview.body.challenge, action: preview.body.action, scope: 'workspace',
   }, { peer: otherPeer, navigation: true })
   assert.equal(noPage.status, 200)
   assert.equal(noPage.body.outcome, 'invalid')
@@ -151,4 +152,28 @@ test('policy-save requires the hidden-iframe navigation and exact form keys', as
     id: SESSION, content: 'version: 1\ntools: {}\n', expectedDigest: '', extra: 'x',
   })
   assert.equal(candidateExtra.status, 400)
+})
+
+
+test('commit requires an explicit trust scope and passes it to activation', async () => {
+  const h = harness()
+  const peer = humanPeer()
+  const preview = await h.request('/dsh-session-guard/preview', { id: SESSION }, { peer })
+  assert.equal(preview.status, 200)
+  assert.equal(preview.body.outcome, 'preview')
+  const missing = await h.request('/dsh-session-guard/commit', {
+    id: SESSION, challenge: preview.body.challenge, action: preview.body.action,
+  }, { peer, navigation: true })
+  assert.equal(missing.status, 200)
+  assert.equal(missing.body.outcome, 'invalid')
+  const second = await h.request('/dsh-session-guard/preview', { id: SESSION }, { peer })
+  assert.equal(second.status, 200)
+  assert.equal(second.body.outcome, 'preview')
+  const scoped = await h.request('/dsh-session-guard/commit', {
+    id: SESSION, challenge: second.body.challenge, action: second.body.action, scope: 'session',
+  }, { peer, navigation: true })
+  assert.equal(scoped.status, 200)
+  assert.equal(scoped.body.outcome, 'enabled')
+  assert.equal(scoped.body.scope, 'session')
+  assert.equal(h.context.acceptedScopes.at(-1), 'session')
 })

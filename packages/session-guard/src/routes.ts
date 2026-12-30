@@ -1,17 +1,17 @@
 import type { Registration } from '@dsh-session-guard/dsh-adapter'
 import { randomBytes } from 'node:crypto'
 import type { OfficerHub } from './officer-hub.ts'
-import type { Challenge } from './trust.ts'
+import type { Challenge, TrustScope } from './trust.ts'
 import { PolicyConflict, readPolicyDocument, writePolicyDocument, type PolicyVersion } from './config.ts'
 import { PreviewAvailabilityError } from './preview.ts'
 
 export type ReviewPort = Pick<Registration, 'id' | 'owns' | 'ready'> & Readonly<{
   presetIds?: readonly string[]
   begin(sessionId: string): Challenge | undefined
-  accept(sessionId: string, challenge: Challenge): void
+  accept(sessionId: string, challenge: Challenge, scope: TrustScope): void
   cancel(sessionId: string): void
   reload(sessionId: string): Challenge | undefined
-  details(sessionId: string): Readonly<{ trustRevision: number; preview: string; digest: string }>
+  details(sessionId: string): Readonly<{ trustRevision: number; preview: string; digest: string; scope: TrustScope }>
   validatePolicy(sessionId: string, content: string): Readonly<{ preview: string; previewDigest: string; configDigest: string; revision: number }>
   invalidateWorkspace(sessionId: string): void
 }>
@@ -196,16 +196,19 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort, 
   }
   const commitFor = async (form: URLSearchParams, id: string, live: GuardRouteBinding, peer: GuardRoutePeer, res: GuardRouteResponse): Promise<void> => {
     sync(id, live)
-    const token = form.get('challenge'), action = form.get('action'), ticket = pending.get(id)
+    const token = form.get('challenge'), action = form.get('action'), rawScope = form.get('scope'), ticket = pending.get(id)
     if (!ticket || ticket.peer !== peer || ticket.page !== pageFor(peer) || ticket.agent !== live.agent || ticket.root !== live.root ||
         ticket.challenge.token !== token) return send(res, 200, { outcome: 'invalid' })
     pending.delete(id)
     const observation = ticket.action === 'reload' ? 'changed' : 'needs-review'
     if (action === 'cancel') { cancel(id); remember(id, live, { observation }); return send(res, 200, { outcome: 'cancelled' }) }
     if (action !== ticket.action) { cancel(id); remember(id, live, { observation }); return send(res, 200, { outcome: 'invalid' }) }
+    if (rawScope !== 'session' && rawScope !== 'workspace') {
+      cancel(id); remember(id, live, { observation }); return send(res, 200, { outcome: 'invalid' })
+    }
     if (Date.now() >= ticket.challenge.expires) { cancel(id); remember(id, live, { observation }); return send(res, 200, { outcome: 'expired' }) }
     try {
-      activation.accept(id, ticket.challenge)
+      activation.accept(id, ticket.challenge, rawScope)
       await activation.ready?.(live.agent)
     } catch (error) {
       const reason = message(error)
@@ -214,7 +217,7 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort, 
     }
     const digest = ticket.challenge.digest
     remember(id, live, { everTrusted: true, digest, observation: undefined })
-    return send(res, 200, { outcome: ticket.action === 'reload' ? 'reloaded' : 'enabled', digest })
+    return send(res, 200, { outcome: ticket.action === 'reload' ? 'reloaded' : 'enabled', digest, scope: rawScope })
   }
   host.effect(() => {
     const releases: Array<() => void> = []
@@ -263,7 +266,10 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort, 
                 if (body.length > maxBytes) return reject(res, 400)
               }
               const form = new URLSearchParams(body)
-              if ([...form.keys()].join(',') !== keys) return reject(res, 400)
+              const formKeys = [...form.keys()].join(',')
+              if (kind === 'commit') {
+                if (formKeys !== 'id,challenge,action' && formKeys !== 'id,challenge,action,scope') return reject(res, 400)
+              } else if (formKeys !== keys) return reject(res, 400)
               id = form.get('id') ?? ''
               if (!human(peer) || res.destroyed === true) return reject(res, 403, id)
               await handle(form, id, peer, res)
@@ -286,7 +292,7 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort, 
         if (!live) { forget(id); return send(res, 403, { id, outcome: 'unavailable' }) }
         try {
           const details = activation.details(id)
-          return send(res, 200, { id, outcome: 'details', trustRevision: details.trustRevision, preview: details.preview, digest: details.digest })
+          return send(res, 200, { id, outcome: 'details', trustRevision: details.trustRevision, preview: details.preview, digest: details.digest, scope: details.scope })
         } catch (error) { return send(res, 200, { id, outcome: 'unavailable', reason: message(error) }) }
       })
       route('/dsh-session-guard/policy', 'policy', false, (_form, id, _peer, res) => {

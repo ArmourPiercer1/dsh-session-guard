@@ -49,14 +49,14 @@ test('v040 guard trust confirms current host-bound versions and rejects stale or
   const withdrawn = challenge(fresh)
   assert.ok(Object.isFrozen(withdrawn))
   await assert.rejects(stat(controlDir), { code: 'ENOENT' })
-  fresh.cancel(); assert.throws(() => fresh.confirm(withdrawn))
+  fresh.cancel(); assert.throws(() => fresh.confirm(withdrawn, 'workspace'))
   await assert.rejects(stat(controlDir), { code: 'ENOENT' })
 
   // Competing challenges accept one revision; stale and replayed offers change nothing.
   const one = open(userA), two = open(userA)
   const oneOffer = challenge(one), twoOffer = challenge(two)
-  one.confirm(oneOffer); assert.equal(revision(userA), 1)
-  assert.throws(() => two.confirm(twoOffer)); assert.throws(() => one.confirm(oneOffer))
+  one.confirm(oneOffer, 'workspace'); assert.equal(revision(userA), 1)
+  assert.throws(() => two.confirm(twoOffer, 'workspace')); assert.throws(() => one.confirm(oneOffer, 'workspace'))
   assert.equal(revision(userA), 1); assert.equal(one.current().digest, read().digest)
   one.close()
 
@@ -73,7 +73,7 @@ test('v040 guard trust confirms current host-bound versions and rejects stale or
   // Another user requires and records an independent confirmation.
   const second = open(userB)
   assert.throws(() => second.current()); assert.equal(revision(userB), 0)
-  second.confirm(challenge(second)); assert.equal(second.current().digest, read().digest)
+  second.confirm(challenge(second), 'workspace'); assert.equal(second.current().digest, read().digest)
   assert.equal(revision(userA), 1); assert.equal(revision(userB), 1)
   assert.equal(resumed.current().digest, read().digest)
 
@@ -84,7 +84,7 @@ test('v040 guard trust confirms current host-bound versions and rejects stale or
   const replaced = read()
   assert.equal(replaced.digest, original.digest); assert.notEqual(replaced.sourceId, original.sourceId)
   assert.notEqual(previewConfig(replaced).digest, originalPreview)
-  const reloader = open(userA); reloader.confirm(challenge(reloader))
+  const reloader = open(userA); reloader.confirm(challenge(reloader), 'workspace')
   assert.equal(reloader.current().digest, replaced.digest); assert.equal(revision(userA), 2)
   assert.throws(() => resumed.current()); assert.throws(() => resumed.current())
   assert.equal(revision(userA), 2); assert.equal(resumed.begin(), undefined)
@@ -96,7 +96,7 @@ test('v040 guard trust confirms current host-bound versions and rejects stale or
   assert.notEqual(changed.digest, replaced.digest)
   assert.throws(() => resumed.current()); assert.throws(() => resumed.current())
   const trustedRevision = revision(userA); assert.equal(trustedRevision, 2)
-  resumed.confirm(challenge(resumed)); assert.equal(revision(userA), trustedRevision + 1)
+  resumed.confirm(challenge(resumed), 'workspace'); assert.equal(revision(userA), trustedRevision + 1)
   assert.equal(resumed.current().digest, changed.digest)
 
   // A stop failure poisons this guard even after later calls.
@@ -110,7 +110,7 @@ test('v040 guard trust confirms current host-bound versions and rejects stale or
   assert.equal(failedStops, 1)
 
   // Recovery needs a fresh instance; permission downgrades fail shut without repairing them.
-  const healthy = open(userA); healthy.confirm(challenge(healthy))
+  const healthy = open(userA); healthy.confirm(challenge(healthy), 'workspace')
   assert.equal(healthy.current().digest, read().digest)
   await chmod(dbPath, 0o644)
   const denied = open(userA); assert.throws(() => denied.current()); assert.throws(() => denied.begin())
@@ -124,4 +124,51 @@ test('v040 guard trust confirms current host-bound versions and rejects stale or
   await writeFile(dbPath, damaged, { mode: 0o600 })
   const corrupt = open(userA); assert.throws(() => corrupt.current()); assert.throws(() => corrupt.begin())
   assert.deepEqual(await readFile(dbPath), damaged)
+})
+
+test('session trust is per activation and never becomes workspace trust', async t => {
+  const home = await newHome('guard-trust-scope-home'), workspace = await newHome('guard-trust-scope-workspace')
+  const controlDir = join(home, 'dsh-session-guard'), dbPath = join(controlDir, 'trust.sqlite')
+  const policyDir = join(workspace, '.dsh-guard')
+  await mkdir(policyDir, { mode: 0o700 })
+  await writeFile(join(policyDir, 'policy.yaml'), policyText('src'), { mode: 0o600 })
+  const context = (): Context => ({ subject: { product: 'guard', host: 'trust-scope-test', session: 'scope-session', generation: 1 }, workspace, revision: 1 })
+  const read = () => readConfig(context(), [capability])
+  const guards: Array<ReturnType<typeof createGuardTrust>> = []
+  const open = () => {
+    const guard = createGuardTrust(home, read, () => {}, 'scope-user'); guards.push(guard); return guard
+  }
+  t.after(() => { for (const guard of guards) { try { guard.close() } catch {} } })
+
+  const first = open()
+  const sessionOnly = first.begin()
+  assert.ok(sessionOnly)
+  first.confirm(sessionOnly, 'session')
+  assert.equal(first.details().scope, 'session')
+  assert.equal(first.current().digest, read().digest)
+  await assert.rejects(stat(controlDir), { code: 'ENOENT' })
+
+  // The same user, workspace and session in another activation does not inherit it.
+  first.close()
+  const second = open()
+  assert.throws(() => second.current())
+  const next = second.begin()
+  assert.ok(next, 'a session-scoped trust must not create a workspace trust row')
+  assert.throws(() => second.current())
+
+  // Explicit workspace scope is the only path that persists and is shared.
+  second.confirm(next, 'workspace')
+  assert.equal(second.details().scope, 'workspace')
+  assert.equal(second.current().digest, read().digest)
+  const database = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    const row = database.prepare(revisionSql).get('scope-user', read().rootId, 'dsh-session-guard') as { revision?: number } | undefined
+    assert.equal(row?.revision, 1)
+  } finally { database.close() }
+  second.close()
+
+  const third = open()
+  assert.equal(third.begin(), undefined)
+  assert.equal(third.details().scope, 'workspace')
+  assert.equal(third.current().digest, read().digest)
 })

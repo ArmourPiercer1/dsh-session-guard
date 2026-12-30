@@ -147,7 +147,7 @@ tools:
     try {
       const challenge = store.begin()
       assert.ok(challenge)
-      store.confirm(challenge)
+      store.confirm(challenge, 'workspace')
       assert.equal(store.current().snapshot.backend, 'bwrap')
     } finally { store.close() }
   } finally {

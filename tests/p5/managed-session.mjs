@@ -48,7 +48,7 @@ try {
     if (preview.body.outcome === 'trusted') return
     assert.equal(preview.body.outcome, 'preview', JSON.stringify(preview.body))
     const committed = await routeRequest(routes, origin, '/dsh-session-guard/commit', {
-      id: targetSession, challenge: preview.body.challenge, action: preview.body.action,
+      id: targetSession, challenge: preview.body.challenge, action: preview.body.action, scope: 'workspace',
     }, { navigation: true, peer: trustPeer })
     assert.equal(committed.status, 200, JSON.stringify(committed.body))
     assert.equal(committed.body.outcome, 'enabled', JSON.stringify(committed.body))

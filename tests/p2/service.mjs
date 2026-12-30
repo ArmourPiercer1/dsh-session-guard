@@ -173,7 +173,7 @@ tools:
   const review = page.getByRole('button', { name: /Review permissions|查看权限/i })
   await review.first().waitFor({ state: 'visible', timeout: 15_000 })
   await review.first().click()
-  const confirm = page.getByRole('button', { name: /Confirm enable|确认启用/i })
+  const confirm = page.getByRole('button', { name: /Save to workspace and enable|保存到工作区并启用/i })
   await confirm.first().waitFor({ state: 'visible', timeout: 10_000 })
   await confirm.first().click()
   const trusted = page.getByText(/^(Trusted|已信任)$/).first()

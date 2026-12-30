@@ -58,7 +58,7 @@ function assertAvailable(config: GuardConfig, availability: SandboxAvailability)
 export function previewConfig(config: GuardConfig, availability?: SandboxAvailability): Readonly<{ text: string; digest: string }> {
   if (availability !== undefined) assertAvailable(config, availability)
   const tools = resolve(config)
-  const guardDir = config.source.endsWith('/policy.yaml') ? config.source.slice(0, -'/policy.yaml'.length) : config.source
+  const guardDir = config.controlDir
   const permissions = tools.map(({ name, tool, read, write, askRead, askWrite, execute, web }) => {
     const parts: string[] = []
     if (tool.capability.effects.includes('read')) parts.push(regionsText('读取', read))
@@ -75,8 +75,14 @@ export function previewConfig(config: GuardConfig, availability?: SandboxAvailab
       const runtime = tool.capability.runtime
       return `- ${name}：执行器 ${tool.capability.executor}；服务 ${tool.capability.service}；运行文件读取：${listed(runtime?.read)}；运行文件写入：${listed(runtime?.write)}；执行：${verdictText(execute)}`
     })
+  const fallback = config.fallback === undefined ? [] : [config.fallback === 'missing'
+    ? '当前仅可查看：未找到 .dsh-guard 下的权限配置文件。请在右侧栏创建或选择配置文件。'
+    : config.fallback === 'multiple'
+      ? `当前仅可查看：发现多个权限配置文件（${config.policyFiles.join('、')}）。请在右侧栏选择要使用的配置文件。`
+      : `当前仅可查看：policy.active 选择无效。请在右侧栏选择配置文件（${config.policyFiles.join('、')}）。`]
   const lines = [
     '会话守卫配置预览', `规则来源：${config.source}`,
+    ...fallback,
     `工作区：${config.context.workspace}`, `沙箱后端：${config.snapshot.backend}`,
     `内容摘要（SHA-256）：${config.digest}`, `已选工具：${tools.length > 0 ? tools.map(item => item.name).join('、') : '无'}`,
     '',

@@ -9,9 +9,9 @@ import {
 } from '@dsh-session-guard/dsh-adapter'
 import { authorizeWeb, sandboxAvailability } from '@dsh-session-guard/execution'
 import type { Capability, Context, ToolKey } from '@dsh-session-guard/policy'
-import { readConfig, readConfigCandidate, type GuardConfig } from './config.ts'
+import { readConfigCandidate, readPolicySelection, readSelectedConfig, type GuardConfig } from './config.ts'
 import { previewConfig, type SandboxAvailability } from './preview.ts'
-import { createGuardTrust, type Challenge, type TrustScope } from './trust.ts'
+import { createGuardTrust, type Challenge, type GuardTrustDetails, type TrustMode, type TrustScope } from './trust.ts'
 import { createGuardSessionService } from './service.ts'
 import { createGuardOfficer } from '@dsh-session-guard/officer'
 import { createOfficerHub, type OfficerHub } from './officer-hub.ts'
@@ -40,7 +40,7 @@ export type GuardActivation = Readonly<{
   close(): void
   current(): boolean
   inspect(): Readonly<{ trusted: boolean; revision: number }>
-  details(): Readonly<{ trustRevision: number; preview: string; digest: string; scope: TrustScope }>
+  details(): GuardTrustDetails
   tools(): readonly string[]
   validatePolicy(content: string): Readonly<{ preview: string; previewDigest: string; configDigest: string; revision: number }>
   ready(): Promise<void>
@@ -48,7 +48,7 @@ export type GuardActivation = Readonly<{
 export type GuardHostActivation = ManagedRegistration & ReviewPort & Readonly<{
   close(): Promise<void>
   inspect(sessionId: string): Readonly<{ trusted: boolean; revision: number }>
-  details(sessionId: string): Readonly<{ trustRevision: number; preview: string; digest: string; scope: TrustScope }>
+  details(sessionId: string): GuardTrustDetails
   tools?(sessionId: string): readonly string[]
   validatePolicy(sessionId: string, content: string): Readonly<{ preview: string; previewDigest: string; configDigest: string; revision: number }>
   invalidateWorkspace(sessionId: string): void
@@ -194,7 +194,7 @@ function readAuthoritative(
   if (!presetMatches(host, agent, id)) throw new Error('guard preset is not composed for this session')
   const subject = Object.freeze({ host: deps.hostId, session: agent.session.id, generation, product: 'guard' as const })
   const context: Context = Object.freeze({ workspace, revision, subject })
-  const config = readConfig(context, configuredCapabilities(deps))
+  const config = readSelectedConfig(context, configuredCapabilities(deps))
   assertSupported(config, deps.programs)
   // The old lease can still mask tools. The new lease verifies live definitions after detach.
   return config
@@ -331,7 +331,8 @@ function makeEntry(
     const revision = base?.revision ?? 1
     const subject = Object.freeze({ host: deps.hostId, session: agent.session.id, generation: base?.generation ?? generation, product: 'guard' as const })
     const context: Context = Object.freeze({ workspace, revision, subject })
-    const config = readConfigCandidate(context, configuredCapabilities(deps), content)
+    const selection = readPolicySelection(workspace)
+    const config = readConfigCandidate(context, configuredCapabilities(deps), content, selection.active)
     assertSupported(config, deps.programs)
     const preview = previewConfig(config, (deps.sandbox ?? sandboxAvailability)())
     return Object.freeze({ preview: preview.text, previewDigest: preview.digest, configDigest: config.digest, revision })
@@ -342,7 +343,7 @@ function makeEntry(
     try {
       const config = trust.current()
       revision = config.context.revision
-      trusted = confirmed === config && acquired && registration.owns(agent)
+      trusted = confirmed === config && acquired && registration.owns(agent) && config.fallback === undefined
     } catch { trusted = false }
     return Object.freeze({ trusted, revision })
   }
@@ -659,13 +660,14 @@ export function guardClient(load: (id: string) => unknown): {
   }) => void
 } {
   type StatusState = 'hidden' | 'paused' | 'trusted' | 'needs-review' | 'changed'
-  type TrustScopeView = 'session' | 'workspace'
+  type TrustScopeView = 'session' | 'workspace' | 'readonly'
+  type FallbackReason = 'missing' | 'multiple' | 'invalid-selection'
   type StatusReply = { state: StatusState; id: string; reason?: string }
-  type DetailsReply = { trustRevision: number; preview: string; digest: string; scope: TrustScopeView }
+  type DetailsReply = { trustRevision: number; preview: string; digest: string; scope: TrustScopeView; policyFile?: string; policyFiles: readonly string[]; fallback?: FallbackReason }
   type ActivePreview = { id: string; outcome: 'preview'; challenge: string; digest?: string | undefined; previous?: string | undefined; preview?: string | undefined; expires?: number | undefined; action: 'enable' | 'reload' }
   type PreviewReply = ActivePreview | { id: string; outcome: 'trusted' | 'unavailable'; reason?: string }
   type CommitOutcome = 'enabled' | 'reloaded' | 'cancelled' | 'changed' | 'expired' | 'invalid'
-  type PolicyReply = { id: string; exists: boolean; content?: string | undefined; digest?: string | undefined; affectedSessions: readonly string[] }
+  type PolicyReply = { id: string; exists: boolean; content?: string | undefined; digest?: string | undefined; affectedSessions: readonly string[]; file?: string; files?: readonly string[]; fallback?: FallbackReason }
   type CandidateReply = { id: string; outcome: 'candidate'; challenge: string; preview: string; previewDigest: string; configDigest: string; revision: number; expires: number }
   type EditorCandidate = CandidateReply & { content: string; baseline: string }
   type SaveOutcome = 'saved' | 'stale' | 'invalid' | 'unavailable'
@@ -714,17 +716,36 @@ export function guardClient(load: (id: string) => unknown): {
     const revision = value.trustRevision, preview = value.preview, digest = value.digest, scope = value.scope
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) return null
     if (typeof preview !== 'string' || typeof digest !== 'string' || digest.length === 0) return null
-    if (scope !== 'session' && scope !== 'workspace') return null
-    return { trustRevision: revision, preview, digest, scope }
+    if (scope !== 'session' && scope !== 'workspace' && scope !== 'readonly') return null
+    const rawFiles = value.policyFiles
+    if (rawFiles !== undefined && (!Array.isArray(rawFiles) || !rawFiles.every(item => typeof item === 'string' && item.length > 0))) return null
+    const fallback = value.fallback
+    if (fallback !== undefined && fallback !== 'missing' && fallback !== 'multiple' && fallback !== 'invalid-selection') return null
+    return {
+      trustRevision: revision, preview, digest, scope,
+      ...(typeof value.policyFile === 'string' && value.policyFile ? { policyFile: value.policyFile } : {}),
+      policyFiles: rawFiles === undefined ? [] : [...rawFiles],
+      ...(fallback === undefined ? {} : { fallback }),
+    }
   }
   function parsePolicy(value: unknown, id: string): PolicyReply | null {
     if (!isRecord(value) || value.id !== id || value.outcome !== 'policy') return null
     const rawAffected = value.affectedSessions
     if (!Array.isArray(rawAffected) || !rawAffected.every(item => typeof item === 'string' && item.length > 0)) return null
     const affectedSessions = [...rawAffected] as string[]
-    if (value.exists === false) return { id, exists: false, affectedSessions }
+    const rawFiles = value.files
+    if (rawFiles !== undefined && (!Array.isArray(rawFiles) || !rawFiles.every(item => typeof item === 'string' && item.length > 0))) return null
+    const fallback = value.fallback
+    if (fallback !== undefined && fallback !== 'missing' && fallback !== 'multiple' && fallback !== 'invalid-selection') return null
+    const fallbackReason: FallbackReason | undefined = fallback === undefined ? undefined : fallback
+    const metadata = {
+      ...(typeof value.file === 'string' && value.file ? { file: value.file } : {}),
+      ...(rawFiles === undefined ? {} : { files: [...rawFiles] }),
+      ...(fallbackReason === undefined ? {} : { fallback: fallbackReason }),
+    }
+    if (value.exists === false) return { id, exists: false, affectedSessions, ...metadata }
     if (value.exists !== true || typeof value.content !== 'string' || typeof value.digest !== 'string' || value.digest.length === 0) return null
-    return { id, exists: true, content: value.content, digest: value.digest, affectedSessions }
+    return { id, exists: true, content: value.content, digest: value.digest, affectedSessions, ...metadata }
   }
   function parseCandidate(value: unknown, id: string): CandidateReply | null {
     if (!isRecord(value) || value.id !== id || value.outcome !== 'candidate') return null
@@ -863,7 +884,7 @@ export function guardClient(load: (id: string) => unknown): {
     const id = typeof sessionId === 'string' ? sessionId : ''
     const zh = String(document.documentElement.lang || navigator.language || '').trim().toLowerCase().startsWith('zh')
     const t = zh ? {
-      title: '会话权限', review: '查看权限', change: '更改权限', reviewing: '正在查看…', confirming: '正在确认…', confirm: '确认启用', reload: '重新加载更改', cancel: '取消', sessionEnable: '仅本会话启用', workspaceEnable: '保存到工作区并启用', sessionReload: '仅本会话重新加载', workspaceReload: '保存到工作区并重新加载', scopeNote: '仅本会话只在当前 Guard 激活内有效，不写入工作区信任；保存到工作区会让本工作区其他 Guard 会话在配置相同时自动信任。请明确选择。', trustScope: '信任范围：', scopeSession: '仅本会话（当前 Guard 激活）', scopeWorkspace: '保存到工作区',
+      title: '会话权限', review: '查看权限', change: '更改权限', reviewing: '正在查看…', confirming: '正在确认…', confirm: '确认启用', reload: '重新加载更改', cancel: '取消', sessionEnable: '仅本会话启用', workspaceEnable: '保存到工作区并启用', sessionReload: '仅本会话重新加载', workspaceReload: '保存到工作区并重新加载', scopeNote: '仅本会话只在当前 Guard 激活内有效，不写入工作区信任；保存到工作区会让本工作区其他 Guard 会话在配置相同时自动信任。请明确选择。', trustScope: '信任范围：', scopeSession: '仅本会话（当前 Guard 激活）', scopeWorkspace: '保存到工作区', scopeReadonly: '仅可查看（未配置）', readonly: '仅可查看', readonlyTitle: '当前仅可查看', readonlyMissing: '未找到 .dsh-guard 下的权限配置文件。请在右侧栏创建或选择配置文件。', readonlyMultiple: '发现多个权限配置文件。请在右侧栏选择要使用的配置文件。', readonlyInvalid: '当前配置文件选择无效，请重新选择。', selectPolicy: '选择配置文件', selectPolicyLabel: '配置文件', policySelected: '已选择配置文件，请查看并确认权限。', policySelectError: '无法选择配置文件。',
       frame: '权限确认结果', preview: '权限更改预览', paused: '已暂停', trusted: '已信任', needs: '待确认', changed: '已更改', digest: 'SHA-256 ', previous: '此前 SHA-256 ',
       trustedNote: '当前权限已受信任。', effective: '当前生效权限', revision: '受信任修订 ', detailsError: '暂时无法读取当前权限，将自动重试。', unavailable: '权限暂不可用。请检查 .dsh-guard/policy.yaml 后重试。', loadError: '无法加载权限。请检查 .dsh-guard/policy.yaml 后重新查看。', commitError: '无法确认，请重新查看。',
       enabled: '已启用', reloaded: '已重新加载', cancelled: '已取消', cChanged: '已更改', expired: '已过期', invalid: '已失效',
@@ -873,7 +894,7 @@ export function guardClient(load: (id: string) => unknown): {
       edit: '编辑权限策略', editTitle: '编辑权限策略', createPolicy: '创建初始策略', editHelp: '修改后先预览生效权限；保存需明确确认，配置或来源变化后仍需重新确认。', previewChanges: '预览更改', previewingEditor: '正在预览…', savePolicy: '保存策略', savingPolicy: '正在保存…', cancelEdit: '取消编辑', changes: '更改',
       policySaved: '策略已保存，请重新查看并确认权限。', policyStale: '策略文件已变化，请重新加载。', policySaveInvalid: '保存确认已失效，请重新预览。', policyLoadError: '无法读取策略文件。', policyCandidateError: '无法预览候选策略。', policyInvalid: '候选策略无效', policyUnavailable: '当前无法读取或写入策略。', policySaveError: '保存失败，请重试。', diff: '策略差异', officerTitle: 'Officer 审查', askOfficer: '交给 Officer 审查', officerTitleLabel: '审查标题', officerChecksLabel: '检查项（每行一项）', officerPathsLabel: '允许读取的路径（每行一项）', officerSkillsLabel: '允许技能（逗号分隔）', officerStart: '开始审查', officerCancelForm: '取消', officerReviewing: '审查中…', officerApproved: '已批准', officerRejected: '已拒绝', officerEscalated: '交还用户', officerFailed: '审查失败', officerApprove: '批准', officerReject: '拒绝', officerHandoff: '交还用户', officerCancelReview: '撤回审查', officerEvidence: '证据：', officerUncertainties: '不确定项：', officerError: 'Officer 不可用。', officerStartError: '无法开始审查。', officerTitleRequired: '请填写审查标题。', officerActiveError: '已有审查进行中。', officerClear: '清除结果', officerAdvisory: '所有 Officer 审查都是建议性的。手工审查不绑定审批；自动 ask 审查也只提供建议，实际批准/拒绝/执行仍由宿主审批卡片中的用户决定。决定理由和证据是不可信模型文本。', officerAskBound: '绑定 ask 的审查（建议）：', officerAskEffects: '效果：', officerPolicyRevision: '策略修订：', officerTrustRevision: '信任修订：', officerAllowedPaths: 'Officer 读取路径：', officerDelegated: '自动交给 Officer 的类型：', officerConfigError: '自动审查配置无效：', officerAdvisoryTag: '建议性', officerAskStillNeedsApproval: '这只设置 Officer 建议；仍需用户在宿主审批卡片中批准。', officerUntrustedReason: 'Officer 理由（不可信）：', officerUserApproved: '用户已批准', officerUserRejected: '用户已拒绝', officerUserEscalated: '用户已交还', officerGuardCancelled: '守卫：审批已取消', officerSettledBy: '处理方：', officerByOfficer: 'Officer', officerByUser: '用户', officerBySystem: '系统', officerGuardAllowed: '守卫：仅本次允许', officerGuardDenied: '守卫：拒绝', officerGuardFallback: '交回宿主审批', officerGuardApplyFailed: '批准未能生效', officerGuardExpired: '批准窗口过期', officerExecutionExecuted: '执行：已完成', officerExecutionFailed: '执行：失败', officerExecutionPending: '执行：等待或未报告', officerApprovedByOfficer: 'Officer 已批准', officerRejectedByOfficer: 'Officer 已拒绝', officerEscalatedByOfficer: 'Officer 转交用户', officerCancelled: '已撤回', officerExpired: '已过期', officerHuman: '用户已接管', workspaceScope: '保存策略会写入工作区策略文件，并影响本工作区的 Guard 会话；确认权限时再显式选择“仅本会话”或“保存到工作区”信任范围：', gestureError: '浏览器未确认用户手势，请直接点击按钮重试。',
     } : {
-      title: 'Session permissions', review: 'Review permissions', change: 'Change permissions', reviewing: 'Reviewing…', confirming: 'Confirming…', confirm: 'Confirm enable', reload: 'Reload changes', cancel: 'Cancel', sessionEnable: 'This session only', workspaceEnable: 'Save to workspace and enable', sessionReload: 'This session only, reload', workspaceReload: 'Save to workspace and reload', scopeNote: 'This session only applies to the current Guard activation and is not written to workspace trust. Save to workspace lets other Guard sessions in this workspace trust the same configuration automatically. Choose explicitly.', trustScope: 'Trust scope: ', scopeSession: 'this session only (current Guard activation)', scopeWorkspace: 'saved to workspace',
+      title: 'Session permissions', review: 'Review permissions', change: 'Change permissions', reviewing: 'Reviewing…', confirming: 'Confirming…', confirm: 'Confirm enable', reload: 'Reload changes', cancel: 'Cancel', sessionEnable: 'This session only', workspaceEnable: 'Save to workspace and enable', sessionReload: 'This session only, reload', workspaceReload: 'Save to workspace and reload', scopeNote: 'This session only applies to the current Guard activation and is not written to workspace trust. Save to workspace lets other Guard sessions in this workspace trust the same configuration automatically. Choose explicitly.', trustScope: 'Trust scope: ', scopeSession: 'this session only (current Guard activation)', scopeWorkspace: 'saved to workspace', scopeReadonly: 'read-only (not configured)', readonly: 'Read-only', readonlyTitle: 'Read-only for now', readonlyMissing: 'No permission policy file was found under .dsh-guard. Use this panel to create or select a policy file.', readonlyMultiple: 'Multiple permission policy files were found. Choose the one to use from this panel.', readonlyInvalid: 'The policy file selection is invalid. Choose a policy file again.', selectPolicy: 'Select policy file', selectPolicyLabel: 'Policy file', policySelected: 'Policy file selected. Review and confirm permissions.', policySelectError: 'Could not select the policy file.',
       frame: 'Permission confirmation result', preview: 'Permission change preview', paused: 'Paused', trusted: 'Trusted', needs: 'Needs review', changed: 'Changed', digest: 'SHA-256 ', previous: 'Previous SHA-256 ',
       trustedNote: 'The current permissions are trusted.', effective: 'Effective permissions', revision: 'Trusted revision ', detailsError: 'The current permissions cannot be read right now; retrying automatically.', unavailable: 'Permissions are unavailable. Check .dsh-guard/policy.yaml and try again.', loadError: 'Could not load permissions. Check .dsh-guard/policy.yaml and review again.', commitError: 'Could not confirm. Review again.',
       enabled: 'enabled', reloaded: 'reloaded', cancelled: 'cancelled', cChanged: 'changed', expired: 'expired', invalid: 'invalid',
@@ -885,6 +906,7 @@ export function guardClient(load: (id: string) => unknown): {
     }
     const [status, setStatus] = useState<StatusReply | null>(null), [preview, setPreview] = useState<ActivePreview | null>(null), [details, setDetails] = useState<DetailsReply | null>(null), [detailsError, setDetailsError] = useState(false)
     const [notice, setNotice] = useState<string | null>(null), [reviewing, setReviewing] = useState(false), [submitting, setSubmitting] = useState(false)
+    const [policyChoice, setPolicyChoice] = useState(''), [policyBusy, setPolicyBusy] = useState(false)
     const [editor, setEditor] = useState<{ content: string; baseline: string; exists: boolean; expectedDigest: string; affectedSessions: readonly string[] } | null>(null)
     const [candidate, setCandidate] = useState<EditorCandidate | null>(null)
     const [editorBusy, setEditorBusy] = useState(false), [editorError, setEditorError] = useState<string | null>(null), [saving, setSaving] = useState(false)
@@ -901,7 +923,11 @@ export function guardClient(load: (id: string) => unknown): {
     const stateText: Record<StatusState, string> = { hidden: '', paused: t.paused, trusted: t.trusted, 'needs-review': t.needs, changed: t.changed }
     const commitText: Record<CommitOutcome, string> = { enabled: t.enabled, reloaded: t.reloaded, cancelled: t.cancelled, changed: t.cChanged, expired: t.expired, invalid: t.invalid }
     useEffect(() => {
-      clearPreview(); pending.current = null; lastState.current = null; setStatus(null); setNotice(null); setSubmitting(false); setEditor(null); setCandidate(null); setEditorError(null); setSaving(false); setEditorBusy(false); setOfficer(null); officerRef.current = null; setOfficerBusy(false); setOfficerError(null); setOfficerForm(null)
+      const files = details?.policyFiles ?? []
+      if (files.length > 0 && files[0] !== undefined && !files.includes(policyChoice)) setPolicyChoice(files[0])
+    }, [details, policyChoice])
+    useEffect(() => {
+      clearPreview(); pending.current = null; lastState.current = null; setStatus(null); setNotice(null); setSubmitting(false); setEditor(null); setCandidate(null); setEditorError(null); setSaving(false); setEditorBusy(false); setOfficer(null); officerRef.current = null; setOfficerBusy(false); setOfficerError(null); setOfficerForm(null); setPolicyChoice(''); setPolicyBusy(false)
       if (!id) return
       let alive = true, timer: ReturnType<typeof setTimeout> | undefined; const controller = new AbortController()
       async function poll(): Promise<void> {
@@ -958,7 +984,7 @@ export function guardClient(load: (id: string) => unknown): {
       return () => { alive = false; controller.abort(); if (timer !== undefined) clearInterval(timer) }
     }, [id, status?.id, status?.state])
     async function review(): Promise<void> {
-      if (!id || !status || status.id !== id || reviewing || submitting) return
+      if (!id || !status || status.id !== id || reviewing || submitting || details?.scope === 'readonly') return
       previewAbort.current?.abort(); const controller = new AbortController(); previewAbort.current = controller; setReviewing(true); setNotice(null); setPreview(null)
       try {
         const next = parsePreview(await request('/dsh-session-guard/preview', [['id', id]], controller.signal), id)
@@ -968,6 +994,19 @@ export function guardClient(load: (id: string) => unknown): {
         else setNotice(next.outcome === 'trusted' ? t.trustedNote : t.unavailable + (next.reason ? ' ' + next.reason : ''))
       } catch { if (previewAbort.current === controller && !controller.signal.aborted) { setPreview(null); setNotice(t.loadError) } }
       finally { if (previewAbort.current === controller) { previewAbort.current = null; setReviewing(false) } }
+    }
+    async function selectPolicyFile(): Promise<void> {
+      if (!id || !policyChoice || policyBusy || submitting) return
+      setPolicyBusy(true); setNotice(null)
+      try {
+        const value = await request('/dsh-session-guard/select-policy', [['id', id], ['file', policyChoice]], new AbortController().signal)
+        if (isRecord(value) && value.id === id && value.outcome === 'selected' && value.file === policyChoice) {
+          setNotice(t.policySelected)
+        } else if (isRecord(value) && value.outcome === 'unavailable') {
+          setNotice(t.policySelectError + (typeof value.reason === 'string' && value.reason ? ' ' + value.reason : ''))
+        } else setNotice(t.policySelectError)
+      } catch { setNotice(t.policySelectError) }
+      finally { setPolicyBusy(false) }
     }
     function submit(event: unknown, action: 'enable' | 'reload' | 'cancel', scope?: TrustScopeView): void {
       const native = isRecord(event) && isRecord(event.nativeEvent) ? event.nativeEvent : undefined
@@ -1034,6 +1073,7 @@ export function guardClient(load: (id: string) => unknown): {
     }
     async function openEditor(): Promise<void> {
       if (!id || editorBusy || saving || submitting || reviewing) return
+      if (details?.scope === 'readonly' && details.fallback !== 'missing') return
       clearPreview(); setNotice(null); setEditorError(null); setCandidate(null); setEditorBusy(true)
       try {
         const value = await request('/dsh-session-guard/policy', [['id', id]], new AbortController().signal)
@@ -1112,16 +1152,18 @@ export function guardClient(load: (id: string) => unknown): {
     const visible = shownStatus !== null && shownStatus.state !== 'hidden'
     const activePreview = preview && preview.id === id ? preview : null
     const showSetup = visible && shownStatus?.state === 'paused'
+    const readOnly = details?.scope === 'readonly'
+    const policyFiles = details?.policyFiles ?? []
     const isReload = activePreview?.action === 'reload', message = submitting ? t.confirming : notice
     const editorDiff = candidate ? diffPolicy(candidate.baseline, candidate.content) : []
     const button = (label: string, onClick: (event: unknown) => void, disabled = false): unknown =>
       h('button', { type: 'button', disabled, onClick, style: disabled ? { ...css.button, opacity: 0.55, cursor: 'default' } : css.button }, label)
-    return h('section', { hidden: !visible, 'aria-label': t.title, 'aria-busy': reviewing || submitting || editorBusy || saving, style: visible ? css.section : css.hidden },
+    return h('section', { hidden: !visible, 'aria-label': t.title, 'aria-busy': reviewing || submitting || editorBusy || saving || policyBusy, style: visible ? css.section : css.hidden },
       h('iframe', { ref: (node: HTMLIFrameElement | null) => { frameRef.current = node }, name: frameName, title: t.frame, hidden: true, tabIndex: -1, style: css.hidden, onLoad: onFrameLoad }),
       visible ? h('span', { style: css.title }, t.title) : null,
-      visible && shownStatus ? h('span', { style: css.muted }, stateText[shownStatus.state]) : null,
-      visible && editor === null ? button(reviewing ? t.reviewing : shownStatus?.state === 'trusted' ? t.change : t.review, () => { void review() }, reviewing || submitting) : null,
-      visible && editor === null && !activePreview ? button(t.edit, () => { void openEditor() }, editorBusy || submitting || saving) : null,
+      visible && shownStatus ? h('span', { style: css.muted }, readOnly ? t.readonly : stateText[shownStatus.state]) : null,
+      visible && editor === null && !readOnly ? button(reviewing ? t.reviewing : shownStatus?.state === 'trusted' ? t.change : t.review, () => { void review() }, reviewing || submitting) : null,
+      visible && editor === null && !activePreview && (!readOnly || details?.fallback === 'missing') ? button(t.edit, () => { void openEditor() }, editorBusy || submitting || saving) : null,
       visible && message ? h('div', { role: 'status', 'aria-live': 'polite', style: css.notice }, message) : null,
       showSetup && editor === null ? h('div', { role: 'note', 'aria-label': t.setupTitle, style: css.guide },
         h('div', { style: css.guideTitle }, t.setupTitle),
@@ -1130,6 +1172,16 @@ export function guardClient(load: (id: string) => unknown): {
         h('div', { style: css.guideText }, t.setupHow),
         h('div', { style: css.templateNote }, t.templateNote),
         h('pre', { style: css.pre, tabIndex: 0, 'aria-label': t.templateLabel }, h('code', null, POLICY_TEMPLATE)),
+      ) : null,
+      visible && readOnly && editor === null && !activePreview ? h('div', { role: 'note', 'aria-label': t.readonlyTitle, style: css.guide },
+        h('div', { style: css.guideTitle }, t.readonlyTitle),
+        h('div', { style: css.guideText }, details?.fallback === 'multiple' ? t.readonlyMultiple : details?.fallback === 'invalid-selection' ? t.readonlyInvalid : t.readonlyMissing),
+        policyFiles.length > 0 ? h('div', { style: css.actions },
+          h('select', { style: { ...css.input, width: 'auto', flex: '1 1 160px' }, value: policyChoice, 'aria-label': t.selectPolicyLabel,
+            onChange: (event: { target?: { value?: string } }) => setPolicyChoice(event.target?.value ?? '') },
+            policyFiles.map(file => h('option', { key: file, value: file }, file))),
+          button(t.selectPolicy, () => { void selectPolicyFile() }, policyBusy || submitting),
+        ) : null,
       ) : null,
       visible && editor ? h('div', { style: css.panel },
         h('div', { style: css.title }, editor.exists ? t.editTitle : t.createPolicy),
@@ -1158,8 +1210,8 @@ export function guardClient(load: (id: string) => unknown): {
       visible && shownStatus?.state === 'trusted' && !activePreview && detailsError ? h('div', { style: css.notice, role: 'status' }, t.detailsError) : null,
       visible && shownStatus?.state === 'trusted' && !activePreview && details ? h('div', { style: css.panel },
         h('div', { style: css.title }, t.effective),
-        h('div', { style: css.mono }, t.revision + String(details.trustRevision)),
-        h('div', { style: css.mono }, t.trustScope + (details.scope === 'session' ? t.scopeSession : t.scopeWorkspace)),
+        readOnly ? null : h('div', { style: css.mono }, t.revision + String(details.trustRevision)),
+        readOnly ? null : h('div', { style: css.mono }, t.trustScope + (details.scope === 'session' ? t.scopeSession : t.scopeWorkspace)),
         h('pre', { style: css.pre, tabIndex: 0, 'aria-label': t.effective }, details.preview),
       ) : null,
       visible && officer !== null && editor === null ? h('div', { style: css.panel, 'aria-label': t.officerTitle },

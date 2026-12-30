@@ -50,3 +50,6 @@ env -i PATH="$PATH" HOME="$run/skills-home" DSH_HOME="$run/skills-dsh-home" DSH_
 mkdir -p "$run/extreme-home" "$run/extreme-dsh-home"
 env -i PATH="$PATH" HOME="$run/extreme-home" DSH_HOME="$run/extreme-dsh-home" DSH_PACKAGE_ROOT="$host" \
   DSH_TELEMETRY_DISABLED=1 TZ=UTC LANG=C.UTF-8 node "$repo/tests/p6/extreme.mjs"
+mkdir -p "$run/isolation-home" "$run/isolation-dsh-home"
+env -i PATH="$PATH" HOME="$run/isolation-home" DSH_HOME="$run/isolation-dsh-home" DSH_PACKAGE_ROOT="$host" \
+  DSH_TELEMETRY_DISABLED=1 TZ=UTC LANG=C.UTF-8 node "$repo/tests/p6/isolation.mjs"

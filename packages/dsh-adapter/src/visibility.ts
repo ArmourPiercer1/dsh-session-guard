@@ -18,6 +18,7 @@ export function visibleMatches(
   ctx: Host, installed: ReadonlyMap<string, object>, native: { value: unknown } | undefined,
   agent: Agent, readVisible: boolean, webNames: readonly WebName[], commands: readonly string[],
   creating = false, collaboration?: ReadonlyMap<string, object>, rawSource?: { get(name: string, viewer?: object): unknown; getAll(viewer?: object): readonly { name?: unknown }[] },
+  external?: readonly Readonly<{ name: string; mode: 'allow' | 'ask' | 'deny'; definition?: object }>[],
 ): boolean {
   if (native === undefined) return false
   const catalog = rawSource ?? ctx.tools
@@ -33,10 +34,17 @@ export function visibleMatches(
   for (const name of commands) {
     if (!installed.has(name) || catalog.get(name, agent) !== installed.get(name)) return false
   }
+  // External definitions are deliberately outside the lease manifest: a tool
+  // appearing, disappearing or changing definition must deny that tool through
+  // the guard, not suspend the enforced native tools. The allow-list still
+  // controls which external names can be inherited; own tools are a separate
+  // Guard boundary.
+  const externalNames = new Set((external ?? []).map(entry => entry.name))
+  const nativeActual = actual.filter(name => !externalNames.has(name))
   if (readVisible) expected.add(READ)
-  if (!creating && actual.length !== expected.size) return false
+  if (!creating && nativeActual.length !== expected.size) return false
   if (new Set(actual).size !== actual.length || actual.includes(READ) !== readVisible) return false
-  if (!actual.every(name => expected.has(name))) return false
+  if (!nativeActual.every(name => expected.has(name))) return false
   if (readVisible) return catalog.get(READ, agent) === native.value
   return catalog.get(READ, agent) !== native.value
 }

@@ -41,6 +41,15 @@ type Lease = Readonly<{
 type State = Readonly<{ generation: Generation }>
 type Owner = HostScope & Readonly<{ terminals?: TerminalService; provide(name: string, value: unknown): void }>
 type Call = { exec: Execution; live: boolean; lease: Lease | undefined }
+type ExternalEntry = NonNullable<Binding['external']>[number]
+const NO_EXTERNAL: readonly ExternalEntry[] = Object.freeze([])
+
+function externalEntry(binding: Binding, exec: Execution): ExternalEntry | undefined {
+  for (const entry of binding.external ?? NO_EXTERNAL) {
+    if (entry.name === exec.name) return entry.definition === exec.definition ? entry : undefined
+  }
+  return undefined
+}
 
 function thenable(value: unknown): value is PromiseLike<unknown> { return present(value) && typeof (value as { then?: unknown }).then === 'function' }
 function quiet(value: unknown): void {
@@ -76,10 +85,10 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     if (managed === undefined) return new Map()
     try { return managed.collaboration(agent) } catch { return new Map() }
   }
-  function environment(agent: Agent, gen: Generation, readVisible: boolean, webNames: readonly WebName[], commands: readonly NativeName[]): boolean {
+  function environment(agent: Agent, gen: Generation, readVisible: boolean, webNames: readonly WebName[], commands: readonly NativeName[], external: readonly ExternalEntry[]): boolean {
     try {
       return runtime(agent, gen) &&
-        visibleMatches(ctx, installed, native, agent, readVisible, webNames, commands, false, collaborationFor(agent), managed?.rawSource(agent))
+        visibleMatches(ctx, installed, native, agent, readVisible, webNames, commands, false, collaborationFor(agent), managed?.rawSource(agent), external)
     } catch { return false }
   }
   function currentBinding(agent: Agent, lease: Lease): boolean {
@@ -87,7 +96,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       return ctx.agents.get(agent.session.id) === agent && !closed && generation === lease.generation &&
         lease.generation.state.active && leases.get(agent) === lease && agent.session.header.cwd === lease.workspace &&
         bindingCurrent(lease.binding) && lease.context.subject.product === product &&
-        lease.context.subject.session === agent.session.id && environment(agent, lease.generation, lease.readVisible, lease.authorizedWeb, lease.pinned)
+        lease.context.subject.session === agent.session.id && environment(agent, lease.generation, lease.readVisible, lease.authorizedWeb, lease.pinned, lease.binding.external ?? NO_EXTERNAL)
     } catch { return false }
   }
   function validLease(agent: Agent, lease: Lease, finalRead = false): boolean {
@@ -116,6 +125,17 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     return (rules.read?.ask?.length ?? 0) > 0 || (rules.write?.ask?.length ?? 0) > 0 || rules.execute === 'ask' || rules.web === 'ask'
   }
   function approvalRequirement(lease: Lease, exec: Execution): ApprovalRequirement | undefined {
+    const external = externalEntry(lease.binding, exec)
+    if (external !== undefined) {
+      if (external.mode !== 'ask') return undefined
+      const summary = approvalSummaryFor(exec.name, exec.arguments)
+      const reason = `Guard requires approval for external tool ${exec.name}: ${summary}`
+      const displayReason = Object.freeze({
+        en: `Guard requests approval for external tool ${exec.name}. ${summary}. External tools are not effect-analyzed by Guard.`,
+        zh: `会话守卫请求批准外部工具 ${exec.name}：${summary}。Guard 不分析外部工具的内部效果。`,
+      })
+      return { kind: 'ask', need: Object.freeze({ summary, reason, details: JSON.stringify({ summary, policy: 'external-tool ask' }), displayReason, effects: Object.freeze(['external']) }) }
+    }
     if (exec.host) return undefined
     const snapshot = lease.binding.approvalSnapshot
     if (snapshot === undefined) return undefined
@@ -372,6 +392,12 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
         if (!admitted(lease)) return DENIED
         const approval = approvalRequirement(lease, exec)
         if (approval !== undefined && (approval.kind === 'deny' || !approvedCalls.has(exec))) return approval.kind === 'deny' ? approval.reason : 'managed approval required'
+        const external = externalEntry(lease.binding, exec)
+        if (external !== undefined) {
+          if (external.mode === 'deny') return 'managed external tool denied'
+          if (external.mode === 'ask' && !approvedCalls.has(exec)) return 'managed approval required'
+          return undefined
+        }
         if (webName !== undefined) return webCall(lease, lease.generation.state, exec, webName) ? undefined : WEB_DENIED
         if (exec.name === 'write' || exec.name === 'edit' || exec.name === 'grep' || exec.name === 'glob' || exec.name === 'bash') {
           return !exec.host && lease.pinned.includes(exec.name) && exec.definition === installed.get(exec.name)
@@ -414,6 +440,8 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       const existing = leases.get(agent)
       if (existing) { if (validLease(agent, existing)) refuse(); release(agent, existing) }
       const prior = states.get(agent); if (prior && prior.generation !== gen) refuse()
+      const external = source.external ?? NO_EXTERNAL
+      const externalExposed = external.filter(entry => entry.mode !== 'deny' && entry.definition !== undefined).map(entry => entry.name)
       const cwd = agent.session.header.cwd, { context, key, service } = source
       if (typeof cwd !== 'string' || !cwd.length || typeof service !== 'string' || !service.length ||
         typeof agent.session.id !== 'string' || !agent.session.id.length || context.subject.product !== product ||
@@ -431,8 +459,8 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       machine = machines.open(binding, () => created !== undefined && currentBinding(agent, created))
       // rc31 restrict() applies only to inherited tools. Agent-owned tools are pinned separately.
       const pinned:NativeName[] = [...machine.programs, ...mutationsFor(binding)]
-      const expected = [...(readVisible ? [READ] : []), ...allowedWeb, ...pinned]
-      if (programs || authorizeWeb !== undefined || !readVisible || installed.has('write') || installed.has('edit')) {
+      const expected = [...(readVisible ? [READ] : []), ...allowedWeb, ...pinned, ...externalExposed]
+      if (programs || authorizeWeb !== undefined || !readVisible || installed.has('write') || installed.has('edit') || external.length > 0) {
         visibility = restrictVisibility(agent, expected)
         if (!visibility) {
           if (programs || authorizeWeb !== undefined) refuseWeb()
@@ -441,7 +469,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       }
       // rc31 registers Web definitions on agent/created. Calls and pre-step
       // always require the complete set, even during initial setup.
-      if (!runtime(agent, gen) || !visibleMatches(ctx, installed, native, agent, readVisible, allowedWeb, pinned, creating, collaborationFor(agent), managed?.rawSource(agent))) refuse()
+      if (!runtime(agent, gen) || !visibleMatches(ctx, installed, native, agent, readVisible, allowedWeb, pinned, creating, collaborationFor(agent), managed?.rawSource(agent), external)) refuse()
       let webTools: Map<WebName, unknown> | undefined
       if (!creating && authorizeWeb !== undefined) {
         webTools = new Map<WebName, unknown>()

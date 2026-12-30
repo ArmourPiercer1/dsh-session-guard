@@ -37,6 +37,14 @@ const latestGuardArchive = () => {
   return found.sort((a, b) => b.mtime - a.mtime)[0]?.file
 }
 const logLines = path => existsSync(path) ? readJsonl(path) : []
+async function waitFor(predicate, timeoutMs = 10_000) {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    if (predicate()) return true
+    await wait(100)
+  }
+  return false
+}
 
 let world, web, browser
 try {
@@ -137,6 +145,7 @@ skills:
   writeFileSync(script, JSON.stringify({
     contextWindow: 100000,
     rules: [
+      { contains: 'P6-CARD-MCP-LABEL', responses: [{ tool: 'mcp__card0__label', args: {} }, { text: 'p6 card mcp label done' }] },
       { contains: 'P6-CARD-MCP-REJECT', responses: [{ tool: 'mcp__card0__echo', args: { text: 'mcp-reject' } }, { text: 'p6 card mcp reject done' }] },
       { contains: 'P6-CARD-MCP-ALLOW', responses: [{ tool: 'mcp__card0__echo', args: { text: 'mcp-allow' } }, { text: 'p6 card mcp allow done' }] },
       { contains: 'P6-CARD-LONG-TEXT', responses: [{ tool: 'card_ask', args: { marker: 'LONG_MARK_' + 'X'.repeat(2000) } }, { text: 'p6 card long text done' }] },
@@ -160,7 +169,8 @@ skills:
   page.on('pageerror', error => check('p6-card-browser-uncaught-error', false, error.message))
   await page.goto(web.launchUrl, { waitUntil: 'load', timeout: 30_000 })
   await wait(1500)
-  await wait(2000)
+  const mcpReady = await waitFor(() => logLines(mcpMountLog).some(entry => entry.event === 'tools' && entry.names?.includes('mcp__card0__echo')), 10_000)
+  check('p6-card-mcp-registered', mcpReady, 'MCP server must register before human confirmation')
   const cont = page.getByRole('button', { name: /Continue/i })
   if (await cont.count()) { await cont.first().click(); await wait(400) }
   await page.getByRole('button', { name: /Standard mode|受限会话/i }).first().click(); await wait(300)
@@ -278,22 +288,40 @@ skills:
   check('p6-card-long-text-no-execution', !logLines(markerLog).some(entry => entry.event === 'execute' && typeof entry.marker === 'string' && entry.marker.startsWith('LONG_MARK_')))
 
   // Real MCP ask card: Allow reaches the MCP server; Reject does not.
+  const mcpCallsBefore = logLines(mcpCallLog).filter(entry => entry.event === 'call').length
+  const mcpSuccessBefore = logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'mcp__card0__echo' && entry.isError === false).length
   await send('P6-CARD-MCP-ALLOW')
   const mcpCard = await nextCard()
-  check('p6-card-mcp-card-shows-tool', /mcp__card0__echo/.test(mcpCard.text) && /external tool|外部工具/i.test(mcpCard.text), mcpCard.text)
-  assert.equal(logLines(mcpCallLog).some(entry => entry.event === 'call' && entry.label === 'card0' && entry.name === 'echo' && entry.args?.text === 'mcp-allow'), false, 'MCP call must not run before Allow')
+  check('p6-card-mcp-card-shows-tool', /mcp__card0__echo/.test(mcpCard.text) && /mcp-allow/.test(mcpCard.text) && /external tool|外部工具/i.test(mcpCard.text) && /not effect-analyzed|不分析/i.test(mcpCard.text), mcpCard.text)
+  check('p6-card-mcp-no-call-before-allow', logLines(mcpCallLog).filter(entry => entry.event === 'call').length === mcpCallsBefore, 'MCP calls must not run before Allow')
   await mcpCard.card.getByRole('button', { name: /Allow once|允许一次/i }).click()
   await done('p6 card mcp allow done')
+  await wait(300)
+  check('p6-card-mcp-allow-card-dismissed', await page.locator('[data-approval-key]:visible').count() === 0)
   check('p6-card-mcp-allow-executes', logLines(mcpCallLog).some(entry => entry.event === 'call' && entry.label === 'card0' && entry.name === 'echo' && entry.args?.text === 'mcp-allow'), JSON.stringify(logLines(mcpCallLog).slice(-3)))
   const mcpResult = logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'mcp__card0__echo' && entry.isError === false).at(-1)
   check('p6-card-mcp-allow-result', mcpResult?.text?.includes('P6_MCP_ECHO:card0:mcp-allow') === true, JSON.stringify(mcpResult))
   await send('P6-CARD-MCP-REJECT')
   const mcpReject = await nextCard()
+  check('p6-card-mcp-repeat-new-card', typeof mcpCard.key === 'string' && typeof mcpReject.key === 'string' && mcpCard.key !== mcpReject.key, JSON.stringify({ allow: mcpCard.key, reject: mcpReject.key }))
   await mcpReject.card.getByRole('button', { name: /^(Reject|拒绝)$/i }).click()
   await done('p6 card mcp reject done')
   check('p6-card-mcp-reject-no-execute', logLines(mcpCallLog).some(entry => entry.event === 'call' && entry.label === 'card0' && entry.name === 'echo' && entry.args?.text === 'mcp-reject') === false)
+  check('p6-card-mcp-reject-no-success', logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'mcp__card0__echo' && entry.isError === false).length === mcpSuccessBefore + 1, 'the one approved MCP call must be the only successful call')
   const mcpRequests = logLines(answererLog).filter(entry => entry.event === 'request' && entry.tool === 'mcp__card0__echo')
-  check('p6-card-mcp-answerer-saw-it', mcpRequests.length >= 2 && mcpRequests.every(entry => entry.mode === 'pass'), JSON.stringify(mcpRequests.map(entry => entry.mode)))
+  check('p6-card-mcp-answerer-saw-it', mcpRequests.length === 2 && mcpRequests.every(entry => entry.mode === 'pass'), JSON.stringify(mcpRequests.map(entry => entry.mode)))
+  const mcpRequest = mcpRequests.find(entry => entry.mode === 'pass')
+  check('p6-card-mcp-answerer-reason', mcpRequest?.reason?.includes('external tool mcp__card0__echo') === true, JSON.stringify(mcpRequest))
+
+  // Per-tool policy: the allow-mode label tool on the same MCP server must not
+  // raise a card or approval request.
+  const approvalBeforeLabel = logLines(answererLog).filter(entry => entry.event === 'request').length
+  await send('P6-CARD-MCP-LABEL')
+  await done('p6 card mcp label done')
+  await wait(300)
+  check('p6-card-mcp-label-no-card', await page.locator('[data-approval-key]:visible').count() === 0)
+  check('p6-card-mcp-label-no-approval', logLines(answererLog).filter(entry => entry.event === 'request').length === approvalBeforeLabel)
+  check('p6-card-mcp-label-executes', logLines(mcpCallLog).some(entry => entry.event === 'call' && entry.label === 'card0' && entry.name === 'label'), JSON.stringify(logLines(mcpCallLog).slice(-2)))
 
   const requests = logLines(answererLog).filter(entry => entry.event === 'request')
   const externalRequest = requests.find(entry => entry.tool === 'card_ask' && entry.mode === 'pass')

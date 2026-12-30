@@ -10,6 +10,7 @@ import { hostWebOf, visibleMatches } from './visibility.ts'
 import { readRegular, type Options, type Result } from './calls.ts'
 import { BINDING, FS, presetBinding } from './preset-binding.ts'
 import { releaseQueue } from './session-lease.ts'
+import type { ManagedReaderPolicy } from './managed.ts'
 import { ApprovalBroker } from '@dsh-session-guard/approval'
 import { decide } from '@dsh-session-guard/policy'
 import { approvalEffectsFor, approvalSummaryFor } from './approval-input.ts'
@@ -51,7 +52,7 @@ function quiet(value: unknown): void {
 }
 function proceed(value: unknown): unknown { return typeof value === 'function' ? (value as () => unknown)() : undefined }
 
-export function createReader(ctx: Host, id: string, product: Product, authorizeWeb?: WebPolicy, programs?: Installation, backendType = id): Reader {
+export function createReader(ctx: Host, id: string, product: Product, authorizeWeb?: WebPolicy, programs?: Installation, backendType = id, managed?: ManagedReaderPolicy): Reader {
   if (!id) throw new Error('invalid managed reader')
   if (authorizeWeb !== undefined && typeof authorizeWeb !== 'function') throw new Error('invalid web policy')
   const calls = webLifetime(), machines = nativeLifetime(programs)
@@ -70,8 +71,15 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
   let stopGuard: unknown, stopExecute: unknown, stopPreStep: unknown, stopPreExecute: unknown, stopResult: unknown
 
   const { runtime, ordinary, handoff, handedOff, ours } = presetBinding(ctx, id, product, () => generation)
+  function collaborationFor(agent: Agent): ReadonlyMap<string, object> {
+    if (managed === undefined) return new Map()
+    try { return managed.collaboration(agent) } catch { return new Map() }
+  }
   function environment(agent: Agent, gen: Generation, readVisible: boolean, webNames: readonly WebName[], commands: readonly NativeName[]): boolean {
-    try { return runtime(agent, gen) && visibleMatches(ctx, installed, native, agent, readVisible, webNames, commands) } catch { return false }
+    try {
+      return runtime(agent, gen) &&
+        visibleMatches(ctx, installed, native, agent, readVisible, webNames, commands, false, collaborationFor(agent), managed?.rawSource(agent))
+    } catch { return false }
   }
   function currentBinding(agent: Agent, lease: Lease): boolean {
     try {
@@ -287,6 +295,9 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
   }
   function admitted(_lease: Lease): boolean { return true }
   function preStepAllowed(agent: Agent): boolean {
+    if (managed !== undefined) {
+      try { if (managed.active(agent)) return true } catch {}
+    }
     const lease = leases.get(agent)
     if (lease) return validLease(agent, lease) ? admitted(lease) : handedOff(agent, lease.generation) || ordinary(agent)
     const state = states.get(agent)
@@ -347,6 +358,10 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     try {
       const agent = exec.agent
       if (!present(agent)) return DENIED
+      if (managed !== undefined) {
+        const collaboration = collaborationFor(agent)
+        if (collaboration.get(exec.name) === exec.definition) return undefined
+      }
       const webName = isWebName(exec.name) ? exec.name : undefined, lease = leases.get(agent)
       if (lease) {
         if (!validLease(agent, lease)) {
@@ -425,7 +440,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       }
       // rc31 registers Web definitions on agent/created. Calls and pre-step
       // always require the complete set, even during initial setup.
-      if (!runtime(agent, gen) || !visibleMatches(ctx, installed, native, agent, readVisible, allowedWeb, pinned, creating)) refuse()
+      if (!runtime(agent, gen) || !visibleMatches(ctx, installed, native, agent, readVisible, allowedWeb, pinned, creating, collaborationFor(agent), managed?.rawSource(agent))) refuse()
       let webTools: Map<WebName, unknown> | undefined
       if (!creating && authorizeWeb !== undefined) {
         webTools = new Map<WebName, unknown>()

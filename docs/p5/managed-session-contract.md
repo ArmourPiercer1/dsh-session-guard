@@ -1,9 +1,20 @@
-# P5.1 受管会话生产契约（提案 v1.2）
+# P5.1 受管会话生产契约（v1.2，提案 + Guard 侧最小实现）
 
-- 状态：**提案，待实现；P5/P6 未完成。** 依据 [Issue #16](https://github.com/ArmourPiercer1/dsh-session-guard/issues/16)、[PR #17](https://github.com/ArmourPiercer1/dsh-session-guard/pull/17) 的 scoped-root 可行性与 2026-12-30 用户裁决（由 Guard 侧设计最小版本化生产契约）。
+- 状态：**契约已由 PR #18 合入；本分支实现 P5.1 的 Guard 侧最小切片，待独立审查；P5/P6 未完成。** 依据 [Issue #16](https://github.com/ArmourPiercer1/dsh-session-guard/issues/16)、[PR #17](https://github.com/ArmourPiercer1/dsh-session-guard/pull/17) 的 scoped-root 可行性与 2026-12-30 用户裁决（由 Guard 侧设计最小版本化生产契约）。
 - 目标：在**不修改宿主、不接纳任意第二 provider、不提供模型可调用的管理入口**的前提下，让 Guard 独占资源执行，Team 提供组织身份与协作工具，并保持 Guard/Team 通过版本化服务协作。
 - 不在本阶段：真实 Team 实现（P5.2）、资源硬上限/审批目标/等待唤醒的扩大迁移、P6 发布。旧的双 provider 反例（工具名 allowlist、任意插件/实现注入、通用 adopt）仍然禁止。
 
+
+## 0. Guard 侧最小实现状态（本分支）
+
+- 实现范围：`sessionGuard` v1.2 的六个受管方法（`registerCollaborationSet`、`bindManagedSession`、`updateManagedSession`、`renewManagedSession`、`releaseManagedSession`、`statusManagedSession`）；受管 preset `dsh-guard-managed-v040`；Agent 级默认封闭 root；固定协作集按定义对象身份发布；资源 lease 与 managed binding 分开撤销；v1.1/P2 行为兼容。
+- 默认封闭：Guard 的 `agent/created` 钩子、existing-agent sweep 和 `prepareManaged` 在 Agent 发布前安装空 root；没有 Team bind 的受管 preset Agent 在真实宿主中目录为空（`tests/p5/managed-session.mjs`）。
+- 测试服务：`tests/p5/plugins/p5-team-test-service.mjs` 是受信测试 Team 服务，仅调用公开 `sessionGuard`；不导入 Team 源码/DB，不是产品。
+- 证据（在 Node v24.22.3、DSH rc.1 `bb6cdc3` 的真实宿主上）：
+  - `npm run p5:unit`（`tests/p5/service-contract.test.mjs` + `managed-session.test.mjs`，9 项）通过；
+  - `DSH_SOURCE=/path/to/built/deepseek-harness npm run p5:managed`：PASS（managed bind 前默认空、资源 lease 才发布 Guard 资源、resource revoke 保留协作、binding release 清空、未绑定 Agent 默认空、Guard 卸载后不可用）；Runner 检查 Node 24.22.3、DSH `bb6cdc3` 和干净宿主树，详见 `tests/p5/managed-session.sh`；
+  - 回归：`npm run typecheck`（44 源文件）、`p1:ordinary` 63/63、`p2:unit`、`p2:service` 26/26、`p2:gate` 31/31、`p3:officer` 55/55（managed 改动合入前/后的受影响命令均通过）。
+- 尚未实现/未验证：真实 Team 的 P5.2 接入；Team 插件卸载/失联后的自动关闭（需 Team release/心跳或更强 TTL 策略，当前有显式 release 与 TTL）；重启/两种插件加载顺序；in-flight 调用取消；managed preset 在用户 preset picker 的可见性；资源上限/审批目标/等待唤醒；CI 真实宿主 job（当前为本地可复现脚本，PR CI 跑 p5:unit 与既有阶段）；独立安全审查。
 ## 1. 术语与边界
 
 - **受管会话**：Team 的一个 Leader/Member 的宿主 Agent，使用独立的 Guard 受管 Team preset：`dsh-guard-managed-v040`。该 preset id 是持久化的“受管模式”标记；普通 Guard 会话仍用 `dsh-guard-v040`，行为不变。

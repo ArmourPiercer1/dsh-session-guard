@@ -6,6 +6,7 @@ import { PolicyConflict, readPolicyDocument, writePolicyDocument, type PolicyVer
 import { PreviewAvailabilityError } from './preview.ts'
 
 export type ReviewPort = Pick<Registration, 'id' | 'owns' | 'ready'> & Readonly<{
+  presetIds?: readonly string[]
   begin(sessionId: string): Challenge | undefined
   accept(sessionId: string, challenge: Challenge): void
   cancel(sessionId: string): void
@@ -46,6 +47,7 @@ type GuardRoutePatch = { everTrusted?: boolean; digest?: string | undefined; obs
 type GuardRouteHandler = (form: URLSearchParams, id: string, peer: GuardRoutePeer, res: GuardRouteResponse) => void
 
 export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort, officerHub?: OfficerHub): void {
+  const presetIds = new Set<string>(activation.presetIds ?? [activation.id])
   const limit = 256
   const pending = new Map<string, GuardRoutePending>()
   const policyPending = new Map<string, GuardRoutePolicyPending>()
@@ -87,8 +89,8 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort, 
       root = path
     }
     if (root === undefined || root !== cwd) return undefined
-    if (attempt(() => host.agentPresets.presetForSession(agent.session), undefined) !== activation.id) return undefined
-    if (attempt(() => host.agentPresets.composedPreset(agent.ctx), undefined) !== activation.id) return undefined
+    if (!presetIds.has(attempt(() => host.agentPresets.presetForSession(agent.session), undefined) as string)) return undefined
+    if (!presetIds.has(attempt(() => host.agentPresets.composedPreset(agent.ctx), undefined) as string)) return undefined
     return { agent, root }
   }
   const affectedSessions = (root: string): readonly string[] => {
@@ -103,8 +105,8 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort, 
         if (typeof rawId !== 'string' || rawId.length === 0) continue
         const agent = attempt(() => host.agents.get(rawId), undefined)
         if (!agent || agent.session.id !== rawId) continue
-        if (attempt(() => host.agentPresets.presetForSession(agent.session), undefined) !== activation.id) continue
-        if (attempt(() => host.agentPresets.composedPreset(agent.ctx), undefined) !== activation.id) continue
+        if (!presetIds.has(attempt(() => host.agentPresets.presetForSession(agent.session), undefined) as string)) continue
+        if (!presetIds.has(attempt(() => host.agentPresets.composedPreset(agent.ctx), undefined) as string)) continue
         found.push(rawId)
       }
     }

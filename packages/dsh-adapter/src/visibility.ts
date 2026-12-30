@@ -17,19 +17,26 @@ export function hostWebOf(ctx: Host): WebRoot | undefined {
 export function visibleMatches(
   ctx: Host, installed: ReadonlyMap<string, object>, native: { value: unknown } | undefined,
   agent: Agent, readVisible: boolean, webNames: readonly WebName[], commands: readonly string[],
-  creating = false,
+  creating = false, collaboration?: ReadonlyMap<string, object>, rawSource?: { get(name: string, viewer?: object): unknown; getAll(viewer?: object): readonly { name?: unknown }[] },
 ): boolean {
   if (native === undefined) return false
-  const visible = ctx.tools.getAll(agent)
-  const actual = visible.map(tool => tool.name)
+  const catalog = rawSource ?? ctx.tools
+  const visible = catalog.getAll(agent)
+  const names = visible.map(tool => tool.name)
+  if (names.some(name => typeof name !== 'string')) return false
+  const actual = names as string[]
   const expected = new Set<string>([...webNames, ...commands])
+  for (const [name, definition] of collaboration ?? []) {
+    if (catalog.get(name, agent) !== definition) return false
+    expected.add(name)
+  }
   for (const name of commands) {
-    if (!installed.has(name) || ctx.tools.get(name, agent) !== installed.get(name)) return false
+    if (!installed.has(name) || catalog.get(name, agent) !== installed.get(name)) return false
   }
   if (readVisible) expected.add(READ)
   if (!creating && actual.length !== expected.size) return false
   if (new Set(actual).size !== actual.length || actual.includes(READ) !== readVisible) return false
   if (!actual.every(name => expected.has(name))) return false
-  if (readVisible) return ctx.tools.get(READ, agent) === native.value
-  return ctx.tools.get(READ, agent) !== native.value
+  if (readVisible) return catalog.get(READ, agent) === native.value
+  return catalog.get(READ, agent) !== native.value
 }

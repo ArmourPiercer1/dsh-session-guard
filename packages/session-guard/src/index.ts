@@ -3,7 +3,10 @@ import { randomUUID } from 'node:crypto'
 import { registerGuardRoutes, type ReviewPort, type GuardWebHost } from './routes.ts'
 export { registerGuardRoutes } from './routes.ts'
 export { preparePrograms } from '@dsh-session-guard/dsh-adapter'
-import { preparePrograms, registerPreset, type Installation, type Agent, type Binding, type Host, type Registration } from '@dsh-session-guard/dsh-adapter'
+import {
+  createManagedResolverHost, preparePrograms, registerPreset, MANAGED_PRESET_ID,
+  type Installation, type Agent, type Binding, type Host, type HostScope, type Registration,
+} from '@dsh-session-guard/dsh-adapter'
 import { authorizeWeb, sandboxAvailability } from '@dsh-session-guard/execution'
 import type { Capability, Context, ToolKey } from '@dsh-session-guard/policy'
 import { readConfig, readConfigCandidate, type GuardConfig } from './config.ts'
@@ -38,6 +41,7 @@ export type GuardActivation = Readonly<{
   current(): boolean
   inspect(): Readonly<{ trusted: boolean; revision: number }>
   details(): Readonly<{ trustRevision: number; preview: string; digest: string }>
+  tools(): readonly string[]
   validatePolicy(content: string): Readonly<{ preview: string; previewDigest: string; configDigest: string; revision: number }>
   ready(): Promise<void>
 }>
@@ -45,8 +49,10 @@ export type GuardHostActivation = ManagedRegistration & ReviewPort & Readonly<{
   close(): Promise<void>
   inspect(sessionId: string): Readonly<{ trusted: boolean; revision: number }>
   details(sessionId: string): Readonly<{ trustRevision: number; preview: string; digest: string }>
+  tools?(sessionId: string): readonly string[]
   validatePolicy(sessionId: string, content: string): Readonly<{ preview: string; previewDigest: string; configDigest: string; revision: number }>
   invalidateWorkspace(sessionId: string): void
+  prepareManaged?(scope: HostScope, agent: Agent): void
 }>
 
 type WebName = 'web_search' | 'web_fetch'
@@ -334,7 +340,17 @@ function makeEntry(
     } catch { trusted = false }
     return Object.freeze({ trusted, revision })
   }
-  return Object.freeze({ begin, accept, cancel, close, reload: begin, ready, current: () => current(true), inspect, details: () => trust.details(), validatePolicy })
+  const tools = (): readonly string[] => {
+    try {
+      const config = trust.current()
+      if (confirmed !== config) return []
+      return config.tools
+    } catch { return [] }
+  }
+  return Object.freeze({
+    begin, accept, cancel, close, reload: begin, ready, current: () => current(true), inspect,
+    details: () => trust.details(), tools, validatePolicy,
+  })
 }
 
 export function createGuardActivation(
@@ -351,8 +367,11 @@ function managedRegistration(value: Registration): ManagedRegistration {
   return candidate as unknown as ManagedRegistration
 }
 
-export async function activateGuard(host: Host, deps: GuardActivationDeps, existing?: Registration): Promise<GuardHostActivation> {
-  const raw = existing ?? await registerPreset(host, 'guard', authorizeWeb, deps.programs, deps.askOfficer, deps.reportOfficer)
+export async function activateGuard(
+  host: Host, deps: GuardActivationDeps, existing?: Registration,
+  variant: 'guard' | 'managed' = 'guard', managedResolver?: Parameters<typeof registerPreset>[7],
+): Promise<GuardHostActivation> {
+  const raw = existing ?? await registerPreset(host, 'guard', authorizeWeb, deps.programs, deps.askOfficer, deps.reportOfficer, variant, variant === 'managed' ? managedResolver : undefined)
   let registration: ManagedRegistration
   try { registration = managedRegistration(raw) } catch (error) { try { await raw.dispose() } catch {}; throw error }
   const entries = new Map<string, Entry>(), releases: Release[] = []
@@ -448,6 +467,11 @@ export async function activateGuard(host: Host, deps: GuardActivationDeps, exist
     reload(sessionId: string) { requireOpen(); return checkWorkspace(sessionId).reload() },
     inspect(sessionId: string) { requireOpen(); return ensure(sessionId).inspect() },
     details(sessionId: string) { requireOpen(); return ensure(sessionId).details() },
+    tools(sessionId: string) {
+      requireOpen()
+      const entry = ensure(sessionId)
+      return entry.tools()
+    },
     validatePolicy(sessionId: string, content: string) { requireOpen(); return ensure(sessionId).validatePolicy(content) },
     invalidateWorkspace(sessionId: string) {
       requireOpen()
@@ -458,7 +482,57 @@ export async function activateGuard(host: Host, deps: GuardActivationDeps, exist
         try { activation.current() } catch {}
       }
     },
+    ...(registration.prepareManaged === undefined ? {} : {
+      prepareManaged(scope: HostScope, agent: Agent): void {
+        requireOpen()
+        registration.prepareManaged!(scope, agent)
+      },
+    }),
     close,
+  })
+}
+
+function createActivationRouter(host: Host, ordinary: GuardHostActivation, managed: GuardHostActivation): GuardHostActivation {
+  const presetIds = Object.freeze([ordinary.id, managed.id])
+  const pick = (sessionId: string): GuardHostActivation => {
+    const agent = host.agents.get(sessionId)
+    if (agent === undefined || agent.session.id !== sessionId) throw new Error('guard session is not registered by the host')
+    let selected: unknown
+    try { selected = host.agentPresets.presetForSession(agent.session) } catch { selected = undefined }
+    if (selected === managed.id) return managed
+    if (selected === ordinary.id) return ordinary
+    throw new Error('guard session does not select a registered Guard preset')
+  }
+  const pickAgent = (agent: Agent): GuardHostActivation => pick(agent.session.id)
+  const close = async (): Promise<void> => {
+    const results = await Promise.allSettled([ordinary.close(), managed.close()])
+    const failed = results.find(result => result.status === 'rejected')
+    if (failed?.status === 'rejected') throw failed.reason
+  }
+  return Object.freeze({
+    id: ordinary.id,
+    presetIds,
+    setup: ordinary.setup,
+    attach: ordinary.attach,
+    revoke(agent: Agent) { pickAgent(agent).revoke(agent) },
+    async retire(agent: Agent) { await pickAgent(agent).retire(agent) },
+    async ready(agent: Agent) { await pickAgent(agent).ready?.(agent) },
+    owns(agent: Agent) { try { return pickAgent(agent).owns(agent) } catch { return false } },
+    begin(sessionId: string) { return pick(sessionId).begin(sessionId) },
+    accept(sessionId: string, challenge: Challenge) { pick(sessionId).accept(sessionId, challenge) },
+    cancel(sessionId: string) { pick(sessionId).cancel(sessionId) },
+    reload(sessionId: string) { return pick(sessionId).reload(sessionId) },
+    inspect(sessionId: string) { return pick(sessionId).inspect(sessionId) },
+    details(sessionId: string) { return pick(sessionId).details(sessionId) },
+    tools(sessionId: string) { return pick(sessionId).tools?.(sessionId) ?? [] },
+    validatePolicy(sessionId: string, content: string) { return pick(sessionId).validatePolicy(sessionId, content) },
+    invalidateWorkspace(sessionId: string) { pick(sessionId).invalidateWorkspace(sessionId) },
+    prepareManaged(scope: HostScope, agent: Agent) {
+      if (managed.prepareManaged === undefined) throw new Error('managed session assembly is unavailable')
+      managed.prepareManaged(scope, agent)
+    },
+    close,
+    dispose: close,
   })
 }
 
@@ -477,9 +551,13 @@ export function apply(ctx: Lifecycle, pluginConfig?: unknown) {
   let activation: GuardHostActivation | undefined
   let service: { dispose(): void } | undefined
   let officer: { dispose(): Promise<void> } | undefined
+  let releaseAgentCreated: (() => void) | undefined
   let officerHub: OfficerHub | undefined
   const release = async () => {
     if (active.get(ctx) === incarnation) active.delete(ctx)
+    const agentCreated = releaseAgentCreated
+    releaseAgentCreated = undefined
+    try { agentCreated?.() } catch {}
     const hubRuntime = officerHub
     officerHub = undefined
     try { hubRuntime?.dispose() } catch {}
@@ -518,8 +596,37 @@ export function apply(ctx: Lifecycle, pluginConfig?: unknown) {
     }
     const officerCancel = (sessionId: string): void => { officerHub?.cancelSession(sessionId) }
     const reportOfficer: Host['reportOfficer'] = report => { officerHub?.reportAsk(report) }
-    activation = await activateGuard(host, { ...(programs ? { programs } : {}), home, user: String(uid), hostId: randomUUID(), workspaces: () => registry.list(), askOfficer, officerCancel, reportOfficer })
+    const deps = { ...(programs ? { programs } : {}), home, user: String(uid), hostId: randomUUID(), workspaces: () => registry.list(), askOfficer, officerCancel, reportOfficer }
+    const managedResolver = createManagedResolverHost()
+    const ordinaryRegistration = await registerPreset(host, 'guard', authorizeWeb, deps.programs, deps.askOfficer, deps.reportOfficer)
+    let managedRegistration: Registration | undefined
+    try {
+      managedRegistration = await registerPreset(
+        host, 'guard', authorizeWeb, deps.programs, deps.askOfficer, deps.reportOfficer,
+        'managed', managedResolver,
+      )
+      const ordinary = await activateGuard(host, deps, ordinaryRegistration)
+      const managed = await activateGuard(host, deps, managedRegistration, 'managed')
+      activation = createActivationRouter(host, ordinary, managed)
+    } catch (error) {
+      try { await managedRegistration?.dispose() } catch {}
+      try { await ordinaryRegistration.dispose() } catch {}
+      throw error
+    }
     if (active.get(ctx) !== incarnation) { await activation.close(); return }
+    const prepareIfManaged = (agent: Agent): void => {
+      try {
+        if (!record(agent.session)) return
+        const selected = host.agentPresets.presetForSession(agent.session)
+        if (selected !== MANAGED_PRESET_ID && agent.session.header.agentPreset !== MANAGED_PRESET_ID) return
+        activation?.prepareManaged?.(agent.ctx, agent)
+      } catch {}
+    }
+    const listening = host.on('agent/created', event => {
+      if (record(event) && record(event.agent)) prepareIfManaged(event.agent as Agent)
+    })
+    releaseAgentCreated = listening as () => void
+    for (const agent of host.agents.list?.() ?? []) prepareIfManaged(agent)
     const configured = pluginConfig === undefined ? undefined : (record(pluginConfig) ? pluginConfig.officer : undefined)
     const askConfig = pluginConfig === undefined ? undefined : (record(pluginConfig) ? pluginConfig.officerAsk : undefined)
     let createdOfficer
@@ -527,7 +634,8 @@ export function apply(ctx: Lifecycle, pluginConfig?: unknown) {
     if (active.get(ctx) !== incarnation) { if (createdOfficer) await createdOfficer.dispose(); await activation.close(); return }
     officer = createdOfficer
     officerHub = createdOfficer === undefined ? undefined : createOfficerHub(createdOfficer.service, askConfig)
-    const created = createGuardSessionService(host, activation)
+    const created = createGuardSessionService(host, activation, { presetId: MANAGED_PRESET_ID })
+    managedResolver.attach(created.managed)
     service = created
     const provide = (ctx as unknown as { provide?: (name: string, value: unknown) => void }).provide
     if (typeof provide !== 'function') throw new Error('session guard service cannot be provided')

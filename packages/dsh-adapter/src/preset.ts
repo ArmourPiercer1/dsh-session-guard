@@ -220,7 +220,7 @@ function protectWeb(ctx: Host, web: Host['web']): () => Host['web'] {
   }
 }
 
-export async function registerPreset(ctx: Host, product: Product, authorizeWeb?: WebPolicy, programs?: Installation): Promise<Registration> {
+export async function registerPreset(ctx: Host, product: Product, authorizeWeb?: WebPolicy, programs?: Installation, askOfficer?: Host['askOfficer'], reportOfficer?: Host['reportOfficer']): Promise<Registration> {
   const id = presetId(product)
   const name = presetName(product)
   if (authorizeWeb !== undefined && typeof authorizeWeb !== 'function') throw new Error('invalid web policy')
@@ -259,6 +259,8 @@ export async function registerPreset(ctx: Host, product: Product, authorizeWeb?:
   const readerHost: Host = {
     loader: ctx.loader,
     ...(ctx.approval === undefined ? {} : { approval: ctx.approval }),
+    ...(askOfficer === undefined ? {} : { askOfficer }),
+    ...(reportOfficer === undefined ? {} : { reportOfficer }),
     agentPresets,
     agents: ctx.agents,
     fs: ctx.fs,

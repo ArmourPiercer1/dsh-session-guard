@@ -1,8 +1,8 @@
-# P4 普通会话权限面板（进行中）
+# P4 普通会话权限面板（P4a 已合入，P4b 进行中）
 
-P4 目标：在 C 与 P2 已验收的基础上接入右侧「会话权限控制」面板、配置差异确认与持久修改；先完成用户审批，再接入 Officer 进度与接管；配置保存使用预期版本，冲突时重新确认。完整 P4 尚未完成。
+P4 目标：在 C 与 P2 已验收的基础上接入右侧「会话权限控制」面板、配置差异确认与持久修改；先完成用户审批，再接入 Officer 进度与接管；配置保存使用预期版本，冲突时重新确认。P4a 权限详情/面板增量为 PR #10（merge `16f11e8`）已合入 main；P4b 继续完整 P4，尚未完成。
 
-## 已完成的首个增量
+## 已完成的首个增量（P4a，已合入）
 
 - Guard 受信激活新增 `trust.details()` / `GuardActivation.details()` / `GuardHostActivation.details(sessionId)`，返回当前受信配置的 `trustRevision`、`preview` 文本与 `digest`。`trustRevision` 是人工确认递增的 trust store 修订，与每次 activation 内部的 policy revision 分开命名；`digest` 取自绑定时的 previewDigest。
 - 新增 owner 路由 `POST /dsh-session-guard/details`；仍使用现有页面同一来源/人类 peer 校验。它只返回已受信配置的预览和修订，不接受写入。读取路径需要走当前受信校验，检测到配置/信任变化时可能触发 Guard 的 suspend/detach（再次进入待确认），因此不是绝对无副作用的只读查询；它不会创建 challenge 或接受确认。
@@ -22,19 +22,79 @@ P4 目标：在 C 与 P2 已验收的基础上接入右侧「会话权限控制�
 
 F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误来源/GET/多余 field/trusted 后 c=None 不泄露 preview、details 不应影响 pending/records。F6/F4 测试残余和 200-unavailable 真实用例列为后续 P4 补测。
 
+## P4b 策略读取、候选预检与 CAS 保存（进行中）
+
+- `readConfigCandidate` 是纯候选解析器：校验工作区、策略语法和可表示性，使用 `pending:<digest>` 虚拟 sourceId；不写盘、不进入 trust store。即使 `.dsh-guard/policy.yaml` 不存在也可校验候选。
+- `readPolicyDocument` / `writePolicyDocument` 对 `.dsh-guard`、`policy.yaml` 做真实目录/普通文件/硬链接/符号链接检查；写入用同目录临时文件、fsync 和 rename，`.dsh-guard` 以 0700 创建、文件 0600；若当前文件版本与 `expected` 不一致抛 `PolicyConflict`。初始缺失时可创建 `.dsh-guard` 和 `policy.yaml`。
+- Owner 路由：
+  - `POST /dsh-session-guard/policy` 读取当前策略文件（`exists/content/digest`）；不可读/source 形状错误返回 `unavailable`。
+  - `POST /dsh-session-guard/policy-candidate` 只接收 `id,content,expectedDigest`；读取并校验当前文件版本后，若与 `expectedDigest`（缺失文件用空串）不符返回 `stale`；否则通过 `validatePolicy` 生成候选权限预览，返回 `preview`、`previewDigest`、内容 `configDigest`、policy revision、`current` 和一次性 `challenge`/`expires`。challenge 绑定 owner peer、页面、session/workspace 和当前版本；不写盘、不确认 trust。
+  - `POST /dsh-session-guard/policy-save` 只接收 `id,challenge`，要求隐藏 iframe navigation（`sec-fetch-user`/iframe/navigate）而非普通 fetch；校验 challenge 绑定和过期后，先用 `writePolicyDocument` CAS 校验当前版本再写入；成功后返回 `saved`，调用 workspace invalidation 检查同 root 其他会话并取消旧 trust pending/当前绑定，**不自动信任**；版本冲突返回 `stale`，token 失效/重放返回 `invalid`。UI 必须在保存后重新走 preview/commit 确认。
+- `validatePolicy` 经 `ensure()` 可能创建/回收 activation 条目，不是零副作用；`readConfigCandidate` 纯解析。`previewDigest` 包含虚拟 sourceId，不用作写入 CAS；保存使用内容 `configDigest`/真实文件 digest。`createGuardTrust` 的 `fresh()` 拒绝 `sourceId: pending:*`。
+- bwrap 不可用映射为 `unavailable`，不误报为策略无效。
+- 产品面板编辑 UI 同时注册在既有 `conversation.input.dock` 和右侧栏：
+  - 受信/暂停/待确认等可见状态提供「编辑权限策略」；读取 `/policy` 后显示 textarea，文件缺失时载入最小权限模板并支持从面板创建初始策略；`/policy` 同时返回同 workspace 的 Guard 会话列表，编辑器显示共享工作区信任范围警告与受影响会话 ID；
+  - 「预览更改」调用 `/policy-candidate`，在编辑器内展示候选生效权限和逐行 raw YAML diff；任何编辑会清除旧 challenge；
+  - 「保存策略」在受信点击 handler 内直接把 challenge 提交到隐藏 iframe（navigation/用户手势），不做异步后再 submit；普通 fetch 保存会被拒；保存成功后界面回到待确认，不自动信任，用户需再次 Review/Reload 并确认；
+  - 保存失败（stale/invalid/unavailable）显示提示，stale 关闭编辑器，用户必须重新加载/预览；
+  - 取消编辑不保存；页面 error / busy 状态与 aria-busy 更新；缺少 userActivation 时给出提示而不是静默失败；隐藏 iframe 导航有 15s 超时复位；保存 saved/stale 清空旧 details；异步 policy/candidate 读回带 sessionRef 防跨会话串写。
+### 自动 Ask → Officer
+
+- Guard 插件配置新增顶层 `officerAsk`（profile 级静态配置，尚未做面板编辑/持久化，也不在工作区 policy/信任预览中——**显式接受的管理员 profile 风险**）：按工具名映射到 `{ allowedPaths, checkItems, skills?, timeoutMs? }`。只有列出的工具的 Guard ask 才会先进行建议性 Officer 审查；其他 ask 直接走宿主 approval 卡片。插入逻辑见 `packages/dsh-adapter/src/tools.ts`，Guard 侧由 `packages/session-guard/src/officer-hub.ts` 的共享 hub 调用 P3 `guardOfficer.review`。自动 ask 的 Officer 审查上限为 min(配置 timeoutMs, 120s)。接受该风险的条件：不默认启用、不宣称自动 Officer 或信任可见/最小数据范围；如要宣称，须先把配置迁入策略/信任预览并限制读取范围。
+- 自动 ask 的 envelope 含 `askId`、`tool`、`effects`、`summary`、`reason`、`details`、`workspace`、`policyRevision`、`trustRevision`（Guard 回调从 activation details 取得）、`allowedPaths`、`checkItems`、`skills`、`callId`；hub 状态含 kind/state/decision/settledBy。Officer 审查上限 min(timeoutMs, 120s)；宿主卡片只显示 Officer decision（不显示模型可控 reason），并明确建议不可信、详情见 Officer 面板。
+- 边界（H6 修订）：自动 ask 的 Officer 审查是**建议性**的，绝不直接授权。Officer 审查结束（批准/拒绝/超时/失败）后，reader 仍必须经过同一宿主 approval 卡片；只有用户在宿主通道批准才 allow-once/执行。用户可在面板对运行中的 Officer 审查接管为 Approve/Reject/Hand to me，但这只设置建议，不改变工具批准结果。若 Guard detach/撤权发生于审查期间，reader 在弹出宿主卡片前用 validLease 失败关闭并拒绝。
+- 申请卡片顶栏明确所有 Officer 审查均为建议性；自动条目显示后继 Guard grant/拒绝与 execution receipt。
+- 产品面板显示所有审查均为建议性；ask-bound 条目标记工具、effects、policy/trust revision、允许路径和摘要，并明确「仍需宿主审批卡片批准」。
+- P1 真实宿主测试新增自动 ask：`glob` 配置为 Officer 委托，Officer 子 Agent 给出批准建议后，真实 host `approval/request` 仍由 P2 approval-answerer（模拟人类通道）allow，工具才执行；随后一次 `glob` 的 Officer 建议批准但宿主通道 reject，实际工具调用被拒。P1 断言 Officer 建议被覆盖（卡片显示 Officer approved 但 Guard: denied）；UI 分别显示 Guard grant 与 execution receipt。P1 ordinary 当前 **63 项**通过；P2 gate 31 项继续用真实 UI 卡片验证宿主审批。P1 对自动 ask 也使用真实可见的宿主审批卡片（P2 answerer 模式 pass，Web 卡片点击 Allow/Reject），不再由模拟 answerer 直接决定。P1 另有 H1 断言：模型输出 approve+reason='timeout' 时 UI 按权威 settledBy 显示 Officer approved，而不是按 reason 显示 Expired。
+
+- **右侧栏权限面板**：`guardClient` 注入 `sidebarRightTabs`，注册 `sidebar.right.pane.tab`/`.title` 与 guide 入口 `会话权限控制`/`Session permission control`，使用同一 Panel；原 `conversation.input.dock` 仍保留作紧凑入口以保持 P1/P2 基线，两处同时打开时各自轮询同一会话状态。P1 真实 Firefox 点击 Open right sidebar 并打开该面板。
+
+- **Officer 人工审查（进度/接管）**：owner 路由 `/dsh-session-guard/officer/state|start|takeover|cancel`（沿用 owner/human peer 与 binding 校验）驱动 P3 `guardOfficer` 服务；面板在 Officer 可用时显示「交给 Officer 审查」，可填标题、检查项、允许路径、技能；审查中显示状态并可 Approve/Reject/Hand to me/取消；完成显示决定/理由/证据/不确定性；任务仅存在内存并随清理取消。页面常驻提示区分**手工建议性审查**（不绑定 ask、不批准/执行）和 ask-bound 审查。真实 Firefox（P1）验证了结构化批准、延迟 5s 结果下的用户接管及等待后迟到结果不覆盖、用户取消、页面 advisory 告警。自动按配置工具名路由见上一节；Officer 设置仍为静态 profile 配置、无持久化。取消显示为已撤回，timeout 显示已过期，human-takeover/officer-error/officer-unavailable 有本地化；allowedPaths 无效路径返回 bounded 错误，不再带 raw ENOENT 路径。
+- 测试：`tests/p1/guard/config.test.ts` 覆盖候选规则变化、缺失文件、候选不得进入 trust、policy 读写/冲突/初始创建；`tests/p1/ordinary.mjs` 覆盖 policy read、候选有效/无效/不同规则/不写盘/未绑定/过期版本、CAS save 冲突、成功写入、一次性 token 重放、普通 fetch 保存被 403、隐藏 iframe/用户手势保存、source symlink 拒绝、产品编辑器预览/逐行 diff/save/重信任、共享工作区范围警告、缺失文件从面板创建初始策略（含模板全文和 0700/0600 权限）以及 Officer UI 的批准/接管。P1 ordinary 当前 **63 项**通过（含真实宿主卡 Allow/Reject 自动 ask、Officer 建议覆盖、延迟接管、取消、自动 envelope、H1 authoritative-status、Guard approval/execution receipt、右侧栏权限面板）。同 root 第二个会话的自动撤权真实宿主回归尚未补。
+- 独立审查 `.artifacts/research/review-p4b.md`（候选基础）残余 Blocker 0；新增 save 的审查 `.artifacts/research/review-p4b-save.md` 结论残余 Blocker 0但列出 NH1/NH2/NH3：
+  - NH1 已修：save 改为 navigation/隐藏 iframe 手势，P1 加普通 fetch 403 和 iframe 成功保存断言；
+  - NH2 代码已修：save 成功后调用端内 workspace invalidation，并清理同 root 其他会话的 route pending/records、取消旧 trust pending；真实双会话/长运行 PTY 回归仍待补；
+  - NH3 未解决：trust store 仍按 `(user, root, preset)` 全局，工作区保存/确认后的新会话会继承新配置；当前实现和文档不得宣称已满足“其他会话未经确认不自动扩权”，也不实现本会话作用域。
+  - 其他审查项：CAS 写路径仍为同步 CAS+rename，无跨进程锁/目录 fd 相对写，属于后续硬化；save 写失败/写后读回失败仍 cancel 并报告 unavailable；token ticket 的 digest 未使用；无目录 fsync；这些留待 UI 前/后继续处理。NH2 复审补充的测试（同 root 双会话、长运行 PTY/旧 pending、不同 workspace、fake-host spy）尚未补；跨进程/另一 DSH 实例不覆盖。`makeKey` 也拒绝 pending sourceId。
+
+### P4b 编辑器 UI 独立审查
+
+`.artifacts/research/review-p4b-ui.md`：残余 Blocker 0，无自动信任、静默扩权、模型可达写策略、XSS/注入或凭据泄露；编辑器/旧按钮不残留。H1（共享工作区信任与产品承诺）仍是已知 NH3，本次加入共享工作区范围警告和受影响 Guard 会话列表作为缓解，未实现本会话作用域；H2 文档一致性已随本节和“尚未完成”清单修正；M1（手势特性提示）、M2（iframe timeout）、M3（保存后清 details）、M5（sessionRef 防串会话）已修；M4/M6/M7 部分保留；跨会话/PTY 回归仍缺。
+
+### P4b 人工 Officer UI 独立审查
+
+`.artifacts/research/review-p4b-officer.md`（HEAD b058682）：残余 Blocker 0；人工 UI 可作为 P4 内部增量，但不能作为自动 ask 路由基础。
+- H2 已修：页面显示 advisory-only 告警；决定文本不可信说明。
+- H3 仍是自动 ask 前置门禁：人工 job 的内存状态/固定标题/仅 parent 归属不满足未来自动 review 的接管与展示；自动路由前需要共享 registry 和稳定 envelope。
+- M1 已修：status hidden/失败分支同步清 `officerRef`；M3 已改：取消/超时/接管/失败状态本地化；M5 已改：P3 `canonicalAllowed` 捕获 realpath/stat 错误并返回 bounded 文案。
+- 仍保留：同源页面 bearer reviewId/peer-page 绑定未收紧（M2，当前单 owner 模型）；Officer 文本展示层脱敏未做（M4，已有 advisory 提示）；页面关闭/父 session dispose 不取消 review（M6，仅超时/手动取消/插件 clean 清理）；one-active 无队列（M7）；补充负例/超时/模型失败等测试（M10）。
+
+### P4b 自动 Ask→Officer 独立审查
+
+`.artifacts/research/review-p4b-autoask.md`（基线 369dc90，含 1cead2d 侧栏）：**残余 Blocker 0，但不应按“安全的自动审批/P4 完成”合入 main**；必须修 H1–H6。已修/仍开放：
+
+- H1（已修）：P3 `OfficerDecision` 增加权威 `settledBy`（officer/user/timeout/error）；hub 不再从 reason 推断，UI 不再按 reason 显示过期/用户接管/失败；H1 P1 测试验证 approve+reason='timeout' 仍显示 Approved。P3 仍需独立复审新增字段。
+- H2（部分修）：Guard 回调只对 `handles(tool)` 的已委托工具取 trustRevision；未委托 ask 不再调用 activation.details；details 异常改为返回 undefined（宿主 approval 回退），不再带旧状态启动 Officer。configured 工具仍经 details 读取 trustRevision（可能有 detach 副作用）。
+- H3（代码部分修）：Guard detach/agent-preset/agent-disposed 触发 `officerHub.cancelSession`；活跃 ask 的 Officer review 会被取消。reader 在 Officer 完成后、宿主卡片前以及宿主批准后、decide/consume 前都重新校验 validLease；撤权直接拒绝，不记允许或弹卡，并取消遗留 approval 记录；真实撤权/父 dispose 负例测试仍缺。
+- H4（已修）：reader 通过 `reportOfficer` 回写宿主 Guard approval（allowed/denied/fallback/apply-failed/expired/cancelled）与 toolResult execution（executed/failed）；UI 将 Officer 建议、Guard grant 和 execution receipt 分开显示；批准窗口现在从 Officer 审查结束、宿主卡片打开时起算；宿主卡只显示 Officer decision（advisory/untrusted，reason 只留 Officer 面板）；Officer 完成后、宿主卡后 decide/consume 前均复核 validLease，失败时收尾 approval 记录。P1 真实宿主卡验证 Officer approve + 卡 Allow → glob 执行、Officer approve + 卡 Reject → 工具被拒；TTL/apply-failed/execute-failed 测试仍缺。
+- H5（仍开放）：`officerAsk` 仍是静态 profile 工具级配置、不在 workspace policy/trust 预览；UI 明确 `Officer allowed paths`，自动委托配置必须有非空 allowedPaths/checkItems；但其读取范围仍可能覆盖 policy deny 的文件，per-effect/command 缩小仍缺。由于审批权在宿主，H5 不再等于自动授权，但仍是配置/数据最小范围缺口。
+- H6（授权风险按架构关闭、建议注入风险保留）：自动 ask 的 Officer 结论不授权，所有实际 grant 都来自宿主用户卡片；trusted checkItems/allowedPaths 与 P3 prompt 限制建议；宿主卡只显示 decision，不展示模型 reason，减少社会工程面。提示注入仍可能影响用户看到的建议，UI 明确为不可信建议；用户仍是授权决定者。
+- M2/M4/M6/M7/M9/M10 等和完整负例矩阵仍记录在报告中。当前 P4b 自动 ask 只应视为实验性/静态配置路径，不宣称安全自动审批或 P4 完成。
+
 ## 审查指出的 P4 High 设计前置项（尚未实现）
 
 1. 信任作用域：当前 `(user, root, preset)` 全局行使同工作区新会话可自动继承确认。P4 需要明确“仅本会话”与“保存到工作区”的信任/生效边界，避免其他会话未经确认扩权；最小方案是 per-activation 内存会话记录 + workspace 持久行 + 显式 scope，如需持久会话/审计则升级 trust schema 与迁移。
-2. 候选预检/写入：preview digest 绑定 sourceId（inode/ctime），写入后必变，不能拿旧 challenge 做“写入即确认”；需要纯候选校验器、内容 CAS 与一次性 token、符号链接安全写、明确确认/写入顺序的测试。当前路由只有只读 details，没有写入 API。
-3. ask→Officer 接线：P2 的 ApprovalBroker 仍是 createReader 局部对象，宿主 approval 通道不携带稳定 ask 元数据；需要 AskCenter/adapter 接线和稳定 envelope（askId/parent/workspace/policyRevision/trustRevision/actor），并在用户预配置后才允许 Officer 的 allow-once。人类审批仍保留宿主的 Approval 卡片。
+2. 候选预检/写入：P4b 已有候选预检、内容 CAS、一次性 token、source 形状检查、符号链接安全写，以及产品 UI 的预览/逐行 diff/明确保存/初始创建/重信任真实 Firefox 流程；仍需最终独立审查与 cross-process/TOCTOU 硬化。previewDigest 绑定 sourceId，写入后必变，不能拿旧 challenge 做“写入即确认”。
+3. ask→Officer 接线：P4b 已通过 Guard 配置 `officerAsk`、dsh-adapter 的 askOfficer 回调和共享 `officer-hub` 实现自动 ask 委托；配置目前是静态 profile 设置，无 UI 持久化/队列；需要评审 envelope 和自动失败回退的完整真实宿主负例。非委托/回退仍保留宿主 Approval 卡片。
 
 ## 尚未完成
 
-- 右侧栏 `sidebarRightTabs` 入口和权限面板（当前面板仍是 `conversation.input.dock` 中的既有 Guard 组件）。
-- 权限编辑/初始 `.dsh-guard/policy.yaml` 创建；候选策略预检、权限差异展示、明确确认后写入；工作区级保存对受影响会话的提示，以及避免其他会话未经确认扩权。
-- 会话级 vs 工作区级的持久修改区分、保存的预期 revision/版本冲突、失败重确认与重启后的行为。
-- P2 ask 到 Officer 的用户路由、进度、证据/不确定性展示、真实接管按钮；`guardOfficer` 服务已由 P3 合入但尚未接入普通会话审批。
-- 完整 P4 真实 Firefox 回归与独立审查/CI；当前只做 P3 合入与 P4 首增量的开口，不能视为 P4 完成。
+- 右侧栏/输入 dock 双面板共享会话状态的一致性与 O(n) 轮询去重（两者同时打开时可能各自请求/各自 notice）；P1 已打开右侧栏但未做双面板操作一致性测试。
+- 信任作用域：仅本会话与保存到工作区的区分；当前仅有共享工作区范围警告/受影响会话列表，同 root 其他/新会话仍可能继承已确认工作区策略；需要 scope 决策和测试。
+- 工作区级保存重启后的行为、同 root 第二个会话/长运行 PTY 自动撤权真实回归。
+- P2 ask 自动路由已通过 `officerAsk` 静态 profile 配置和共享 hub 实现；仍需面板设置持久化、按 effect/更细粒度配置、队列、跨进程 registry、以及完整自动 ask 失败/超时/取消回退的负例真实宿主测试。人工 Officer 审查/进度/接管 UI 仍为 advisory。
+- 编辑 UI/范围警告/手势超时修复与人工 Officer UI 的复审（review-p4b-officer.md 残余 Blocker 0；H2 advisory 已修；M1/M3/M5 已修；M2/M4/M6/M7 等记录）；新增自动 ask 引擎/配置/SHARED hub 尚未独立复审；Officer 设置持久化未实现；当前未完成 P4。
+- 完整 P4 真实 Firefox 回归与独立审查/CI；当前只做 P3 合入与 P4 首增量的开口，不能视为 P4 完成。信任作用域/本会话保存和 ask→Officer 未实现，不能宣称满足产品完整承诺。
 
 ## 既有事实与接口
 

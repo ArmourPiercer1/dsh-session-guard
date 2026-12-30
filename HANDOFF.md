@@ -10,7 +10,7 @@
 
 ## 下一步
 
-依次读[体验](docs/product.md)、[架构](docs/architecture.md)和[计划](docs/plan.md)。P0 实验 A、B、C、D 已通过并合入 main；P1 基线（PR #7）、P2 服务/审批（PR #8，merge `18852dc`）和 P3 只读 Officer（PR #9，merge `e82774b`）已合入 main。下一项是 P4 普通会话权限面板与持久修改（[PR #10](https://github.com/ArmourPiercer1/dsh-session-guard/pull/10)，草稿）；当前阶段不发布产品。
+依次读[体验](docs/product.md)、[架构](docs/architecture.md)和[计划](docs/plan.md)。P0 实验 A、B、C、D 已通过并合入 main；P1 基线（PR #7）、P2 服务/审批（PR #8，merge `18852dc`）和 P3 只读 Officer（PR #9，merge `e82774b`）已合入 main。P4a 权限详情/面板（[PR #10](https://github.com/ArmourPiercer1/dsh-session-guard/pull/10)，merge `16f11e8`）已合入 main；P4 其余工作（信任作用域、候选预检/写入、右侧栏面板、ask→Officer、持久修改）在 `p4b/permissions`（[PR #11](https://github.com/ArmourPiercer1/dsh-session-guard/pull/11)，草稿）继续；当前阶段不发布产品。
 
 每轮交接在此追加 PR、提交、验证命令、证据与未解决项。机器生成日志留在忽略目录。
 
@@ -55,7 +55,7 @@
 - [PR #7](https://github.com/ArmourPiercer1/dsh-session-guard/pull/7)，分支 `p1/independent-baseline`，提交 c9e4f16。从 Team v0.4.0 固定提交 `67957acd751c8b33e0b2863cdf277aed9ffc1b24` 移植 policy、execution、dsh-adapter、session-guard 及 C launcher；包作用域改为 `@dsh-session-guard/*`，移除 Team 产品/角色/Team 工具/技能/外部工具/提问分支；Team 原仓库未改，没有运行时代码从 Team 目录导入。
 - 验证命令：`npm ci --ignore-scripts`、`npm run typecheck`（37 个源文件严格通过）、`npm run build`（通过；tarball SHA-256 `0939f1a3…`，静态 helper SHA-256 `9c748cfd…`）、`npm run p1:unit`（配置保护/信任/backend 3 组通过）、`npm run p1:ordinary`（**21 项通过**）、`npm test`。P1 的 CI job 通过；P0 job 仍同 PR 重跑。详见[P1 独立运行基线](docs/p1/independent-baseline.md)。
 - 普通会话回归：真实构建的 Guard tarball 安装到隔离 Web profile，真实 Firefox 选择“受限会话”（`dsh-guard-v040`），确认 `.dsh-guard/policy.yaml` 信任预览；模型工具集只有 `bash/grep/read`，允许 read 成功，workspace 未允许文件与策略文件 read 被 Guard 拒绝，bash 读未允许文件被沙箱拒绝（`No such file or directory`），未配置 write/edit/web 等工具不出现；宿主 permission 为 workspace-write，无 Full access。证据不含 launch token。
-- 未决：P1 版本 `0.0.0-p1`，不发布标签/附件；现有可安装版本仍是 Team 仓库 v0.4.0 的 Guard 包。P2 已合入 main（[PR #8](https://github.com/ArmourPiercer1/dsh-session-guard/pull/8)，merge `18852dc`）；P3 Officer 已合入 main（[PR #9](https://github.com/ArmourPiercer1/dsh-session-guard/pull/9)，merge `e82774b`）；P4 完整 Web 配置面板、P5 Team 消费者和 P6 独立发布尚未实现。`packages/session-guard` 暂不入根 workspaces，避免开发树中插件管理器解析到未构建本地符号链接；真实安装测试用构建 tarball。
+- 未决：P1 版本 `0.0.0-p1`，不发布标签/附件；现有可安装版本仍是 Team 仓库 v0.4.0 的 Guard 包。P2 已合入 main（[PR #8](https://github.com/ArmourPiercer1/dsh-session-guard/pull/8)，merge `18852dc`）；P3 Officer 已合入 main（[PR #9](https://github.com/ArmourPiercer1/dsh-session-guard/pull/9)，merge `e82774b`）；P4a 权限详情已合入 main（PR #10，merge `16f11e8`）；P4 完整 Web 配置面板/持久写入/Officer 接线、P5 Team 消费者和 P6 独立发布尚未实现。`packages/session-guard` 暂不入根 workspaces，避免开发树中插件管理器解析到未构建本地符号链接；真实安装测试用构建 tarball。
 
 ## 2026-12-30　P2 审批与服务
 
@@ -75,8 +75,9 @@
 - 边界：P3 引擎尚未接入 P2 ask/用户路由和普通会话面板（P4）；用户接管在 P3 通过服务 owner fetch 通道验证，真实交互 UI 留 P4；Officer 预设未绑定时会被 Guard 拒绝所有工具并追加只读，但是否在用户预设选择器隐藏留 P4；短 bash 默认禁用（只读 shell 的网络/凭据边界未证明）；同一父会话当前只允许一个 active Officer 请求；技能目录/压缩阈值来自 Guard 插件配置（profile patch），P4 做预期修订的持久化设置；同进程受信服务，不做远程认证。复审残余非阻塞：单行≤500 的 reason/uncertainties 仍可能复述允许资料的短凭据/片段（P4 展示脱敏）；activation 返回前按父会话暂挂的窗口；dispose 超时/失败、父 dispose/卸载重载、P4 决策元数据、默认技能 catalog 可见性待补；Guard 当前仅支持 DSH Web profile。
 - 接手：P3 已通过本地 `p3:verify`、独立复审（`.artifacts/research/review-p3.md` 和 `review-p3-followup.md`）与 CI 并已合入 main；按 plan 进入 P4。
 
-## 2026-12-30　P4 普通会话权限面板（进行中）
+## 2026-12-30　P4 普通会话权限面板（P4a 已合入，P4b 继续）
 
-- 分支 `p4/ordinary`，草稿 [PR #10](https://github.com/ArmourPiercer1/dsh-session-guard/pull/10)，从 P3 合并提交 `e82774b` 起；工作树 `.artifacts/worktrees/p4-ordinary`。不视为 P4 完成。
+- P4a 分支 `p4/ordinary`，[PR #10](https://github.com/ArmourPiercer1/dsh-session-guard/pull/10)，从 P3 `e82774b` 起，已合入 main（merge `16f11e8`）；工作树 `.artifacts/worktrees/p4-ordinary`。不视为 P4 完成。P4b 在分支 `p4b/permissions`、工作树 `.artifacts/worktrees/p4b-permissions`，从 `16f11e8` 起；草稿 [PR #11](https://github.com/ArmourPiercer1/dsh-session-guard/pull/11)。
 - 首个增量：`trust.details()`/激活 `details`/`GuardHostActivation.details`，owner 路由 `/dsh-session-guard/details`，既有面板在 Trusted 状态显示当前生效权限预览与 revision；`tests/p1/ordinary.mjs` 增加 5 项面板/路由断言（当前 26 项）。已做 `npm run build`、P1/P2 单测与 P1 ordinary。独立审查 `.artifacts/research/review-p4.md` 认为当前增量无 Blocker，可保留并并入后续 P4；F1/F2/F3/F5 实质关闭，F4/F6 部分修复（200-unavailable 提示/轮询重叠加固；fake-host 路由负例与真实 200-unavailable 用例留后续）。审查列出的三个 P4 High 设计前置项（信任作用域、候选预检/写入 CAS、ask→Officer 接线）尚未实现，详见 docs/p4。
-- P4 仍待完成：右侧栏 `sidebarRightTabs` 权限面板（当前仍为 input dock）、初始配置创建与权限编辑、候选预检/差异/确认后写入、工作区级保存的受影响会话与并发/预期 revision 冲突、会话级与工作区级保存区分、P2 ask 到 Officer 路由及进度/真实接管 UI、完整 Firefox 回归与独立审查。详见 `docs/p4/permission-panel.md`。下一步从持久保存的预检/版本冲突 API 和右栏面板切入。
+- P4b 已有 `readConfigCandidate`、`validatePolicy`、policy read、候选 `expectedDigest`/一次性 challenge、CAS save、source symlink 检查和候选 `pending:*` trust 拒绝；P1 ordinary 当前 63 项。H5 作为显式管理员 profile 风险接受（非默认启用，不宣称信任可见/最小范围）；进入 P5 前 P4 不能被宣称完整产品完成。产品面板已有权限编辑/候选预览/逐行 diff/隐藏 iframe 用户手势保存/初始创建/重信任、共享工作区范围警告与受影响会话列表，以及人工 Officer 审查/进度/接管 UI（owner routes + P3 guardOfficer）；`policy-save` 成功后调用 workspace invalidation 并取消旧 trust pending/绑定，但不自动信任。独立审查 review-p4b-save.md/followup 残余 Blocker 0，NH1 已关闭；NH2 已加 route pending/records 清理但双会话/PTY 回归待补；NH3（global trust scope）仍未解决；右侧栏权限面板已在原 dock 之外注册（双面板保留）；尚无本会话作用域；P2 ask 自动路由已通过 `officerAsk` profile 配置与共享 officer hub 接入；P1 证明 Officer 建议不授权，宿主 approval 批准才执行、宿主拒绝覆盖 Officer 批准。H1 authoritative-status、H4 approval/execution 回写与 officer 后重起宿主窗口、真实宿主审批卡已接；review-p4b-autoask 的 H5（范围/信任预览）仍开放，H6 授权风险已消失但建议注入风险仍在，H3 撤权负例及设置持久化/队列等仍待补；不可宣称安全自动审批或 P4 完成。
+- P4 仍待完成：双面板状态一致性、共享工作区信任与产品承诺（已有范围警告/受影响会话列表，但未实现本会话作用域）、同 root 第二会话/长运行 PTY 自动撤权回归、写路径跨进程锁/TOCTOU 硬化、P2 ask 自动路由到 Officer（指定类型设置与 ask 元数据）、最终完整 P4 独立审查。policy read/CAS save/编辑 UI/差异/初始创建/重信任已在 P4b 实现；详见 `docs/p4/permission-panel.md`。

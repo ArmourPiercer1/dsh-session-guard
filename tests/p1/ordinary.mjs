@@ -4,7 +4,7 @@
 // workspace policy, and exercise controlled read/bash against real files.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { HOST_BIN } from '../p0/lib/host.mjs'
@@ -63,7 +63,7 @@ try {
 
   const documents = join(world.root, 'documents')
   const workspace = join(documents, 'deepseek-harness', 'default-workspace')
-  for (const dir of ['allowed', 'secret', 'build', '.dsh-guard']) mkdirSync(join(workspace, dir), { recursive: true })
+  for (const dir of ['allowed', 'allowed/takeover', 'secret', 'build', '.dsh-guard']) mkdirSync(join(workspace, dir), { recursive: true })
   const allowedFile = join(workspace, 'allowed', 'data.txt')
   const deniedFile = join(workspace, 'secret', 'data.txt')
   writeFileSync(allowedFile, 'P1_ALLOWED_LINE\n')
@@ -83,11 +83,24 @@ tools:
       allow: [allowed]
     write:
       allow: [build]
+  glob:
+    read:
+      allow: [allowed]
+    execute: ask
 `)
   const patch = join(EVIDENCE, 'p1.patch.yml')
   const observerLog = join(EVIDENCE, 'observer.jsonl')
+  const answererLog = join(EVIDENCE, 'answerer.jsonl')
+  const answerModePath = join(EVIDENCE, 'answer-mode.txt')
+  writeFileSync(answerModePath, 'pass\n')
   const observerPlugin = pathToFileURL(join(process.cwd(), 'tests', 'p1', 'plugins', 'guard-observer.mjs')).href
-  writePatch(patch, `- id: hmr
+  writePatch(patch, `- id: dsh-session-guard
+  config:
+    officerAsk:
+      glob:
+        allowedPaths: ['allowed']
+        checkItems: ['Check the allowed glob request']
+- id: hmr
   disabled: true
 - id: session-title-llm
   disabled: true
@@ -109,6 +122,11 @@ tools:
       name: '${pluginUrl('mock-model.mjs')}'
       config:
         provider: guard-mock
+    - id: p2-approval-answerer
+      name: '${pathToFileURL(join(process.cwd(), 'tests', 'p2', 'plugins', 'approval-answerer.mjs')).href}'
+      config:
+        log: '${answererLog}'
+        mode: '${answerModePath}'
     - id: p1-guard-observer
       name: '${observerPlugin}'
       config:
@@ -118,12 +136,23 @@ tools:
   writeFileSync(script, JSON.stringify({
     contextWindow: 100000,
     rules: [
+      { contains: 'allowed/takeover', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'P1 auto officer recommends approval', evidence: [], uncertainties: [] } }] },
+      { contains: 'Guard approval for glob', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'P1 auto officer approved', evidence: [], uncertainties: [] } }] },
+      { contains: 'P1-AUTO-TAKEOVER', responses: [
+        { tool: 'glob', args: { pattern: '*.txt', path: join(workspace, 'allowed', 'takeover') } },
+        { text: 'P1 auto takeover done' },
+      ] },
+      { contains: 'P1-OFFICER-TAKEOVER', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'late officer result', evidence: [], uncertainties: [] }, delayMs: 5000 }] },
+      { contains: 'P1-OFFICER-CANCEL', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'late cancelled result', evidence: [], uncertainties: [] }, delayMs: 5000 }] },
+      { contains: 'P1-H1-TIMEOUTREASON', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'timeout', evidence: [], uncertainties: [] } }] },
+      { contains: 'P1-OFFICER', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'P1 officer approved', evidence: [], uncertainties: [] } }] },
       { contains: 'P1-GUARD-READ', responses: [
         { tool: 'read', args: { file_path: allowedFile } },
         { tool: 'read', args: { file_path: deniedFile } },
         { tool: 'read', args: { file_path: policyFile } },
         { tool: 'bash', args: { command: `IFS= read -r line < ${JSON.stringify(allowedFile)}; printf '%s\\n' "$line"`, description: 'P1 read allowed with bash' } },
         { tool: 'bash', args: { command: `IFS= read -r line < ${JSON.stringify(deniedFile)}; printf '%s\\n' "$line"`, description: 'P1 read denied with bash' } },
+        { tool: 'glob', args: { pattern: '*.txt', path: join(workspace, 'allowed') } },
         { text: 'P1 guard done' },
       ] },
       { contains: 'P1-GUARD-HELLO', responses: [{ text: 'hello guard' }] },
@@ -158,6 +187,42 @@ tools:
     await composer.fill(text)
     await page.getByRole('button', { name: /Send message/i }).first().click()
   }
+  const savePolicy = async ({ id, challenge }) => {
+    const token = Math.random().toString(36).slice(2)
+    const frameName = 'p4-save-' + token
+    await page.evaluate(({ id, challenge, frameName, token }) => {
+      const old = document.getElementById('p4-save-button-' + token)
+      if (old) old.remove()
+      const frame = document.createElement('iframe')
+      frame.name = frameName; frame.id = 'p4-save-frame-' + token; frame.hidden = true; frame.tabIndex = -1
+      document.body.append(frame)
+      const form = document.createElement('form')
+      form.method = 'POST'; form.target = frameName; form.action = '/dsh-session-guard/policy-save'; form.hidden = true
+      for (const [name, value] of Object.entries({ id, challenge })) {
+        const input = document.createElement('input'); input.type = 'hidden'; input.name = name; input.value = value; form.append(input)
+      }
+      const button = document.createElement('button')
+      button.type = 'button'; button.id = 'p4-save-button-' + token; button.textContent = 'P4 Save policy'
+      button.addEventListener('click', () => form.submit())
+      document.body.append(form, button)
+    }, { id, challenge, frameName, token })
+    await page.getByRole('button', { name: 'P4 Save policy', exact: true }).first().click()
+    await page.waitForFunction(name => {
+      const frame = [...document.querySelectorAll('iframe')].find(item => item.name === name)
+      try { return (frame?.contentDocument?.body?.textContent ?? '').trim().length > 0 } catch { return false }
+    }, frameName, { timeout: 15_000 })
+    const parsed = await page.evaluate(name => {
+      const frame = [...document.querySelectorAll('iframe')].find(item => item.name === name)
+      const text = (frame?.contentDocument?.body?.textContent ?? '').trim()
+      const button = document.getElementById('p4-save-button-' + name.slice('p4-save-'.length))
+      if (button && button.parentElement) button.remove()
+      const form = frame?.nextElementSibling
+      try { if (form && form.tagName === 'FORM') form.remove() } catch {}
+      frame?.remove()
+      try { return JSON.parse(text) } catch { return { error: 'unparsed-save-response', text: text.slice(0, 500) } }
+    }, frameName)
+    return parsed
+  }
   await sendPrompt('P1-GUARD-HELLO')
   const review = page.getByRole('button', { name: /Review permissions|查看权限/i })
   await review.first().waitFor({ state: 'visible', timeout: 15_000 })
@@ -180,7 +245,7 @@ tools:
   }
   let details
   try { details = JSON.parse(detailsBody.body) } catch {}
-  check('p1-details-api-effective', details?.trustRevision === 1 && /已选工具：bash、grep、read/.test(details?.preview ?? ''), JSON.stringify(detailsBody))
+  check('p1-details-api-effective', details?.trustRevision === 1 && /已选工具：bash、glob、grep、read/.test(details?.preview ?? ''), JSON.stringify(detailsBody))
   const revision = page.getByText(new RegExp(`受信任修订 ${details?.trustRevision ?? 1}|Trusted revision ${details?.trustRevision ?? 1}`, 'i')).first()
   await revision.waitFor({ state: 'visible', timeout: 10_000 })
   check('p1-effective-revision-visible', await revision.isVisible(), 'Guard panel shows the trusted config revision')
@@ -194,8 +259,64 @@ tools:
     return response.status
   }, 'session-unknown')
   check('p1-details-rejects-unbound-session', unbound === 403, `status=${unbound}`)
+  const policyBeforeCandidate = readFileSync(policyFile, 'utf8')
+  const currentPolicyDigest = hash(policyFile)
+  const policyRead = await page.evaluate(async id => {
+    const response = await fetch('/dsh-session-guard/policy', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id }).toString(),
+    })
+    return { status: response.status, body: await response.json() }
+  }, details?.id)
+  check('p1-policy-read', policyRead.status === 200 && policyRead.body?.outcome === 'policy' && policyRead.body?.exists === true && policyRead.body?.content === policyBeforeCandidate && policyRead.body?.digest === currentPolicyDigest, JSON.stringify(policyRead))
+  const candidate = await page.evaluate(async ({ id, content, expectedDigest }) => {
+    const response = await fetch('/dsh-session-guard/policy-candidate', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id, content, expectedDigest }).toString(),
+    })
+    return { status: response.status, body: await response.json() }
+  }, { id: details?.id, content: readFileSync(policyFile, 'utf8'), expectedDigest: currentPolicyDigest })
+  check('p1-policy-candidate-valid', candidate.status === 200 && candidate.body?.outcome === 'candidate' && typeof candidate.body?.challenge === 'string' && candidate.body?.preview?.includes('已选工具：bash、glob、grep、read'), JSON.stringify(candidate))
+  const invalidCandidate = await page.evaluate(async ({ id, expectedDigest }) => {
+    const response = await fetch('/dsh-session-guard/policy-candidate', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id, content: 'version: 1\ntools: {\n', expectedDigest }).toString(),
+    })
+    return { status: response.status, body: await response.json() }
+  }, { id: details?.id, expectedDigest: currentPolicyDigest })
+  check('p1-policy-candidate-invalid', invalidCandidate.status === 200 && invalidCandidate.body?.outcome === 'invalid' && /field policy/.test(invalidCandidate.body?.reason ?? ''), JSON.stringify(invalidCandidate))
+  const changedCandidate = await page.evaluate(async ({ id, content, expectedDigest }) => {
+    const response = await fetch('/dsh-session-guard/policy-candidate', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id, content, expectedDigest }).toString(),
+    })
+    return { status: response.status, body: await response.json() }
+  }, { id: details?.id, content: 'version: 1\ntools: {}\n', expectedDigest: currentPolicyDigest })
+  check('p1-policy-candidate-changed', changedCandidate.status === 200 && changedCandidate.body?.outcome === 'candidate' && typeof changedCandidate.body?.challenge === 'string' && changedCandidate.body?.preview?.includes('已选工具：无'), JSON.stringify(changedCandidate))
+  const staleCandidate = await page.evaluate(async ({ id, content, expectedDigest }) => {
+    const response = await fetch('/dsh-session-guard/policy-candidate', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id, content, expectedDigest }).toString(),
+    })
+    return { status: response.status, body: await response.json() }
+  }, { id: details?.id, content: 'version: 1\ntools: {}\n', expectedDigest: '0'.repeat(64) })
+  check('p1-policy-candidate-stale', staleCandidate.status === 200 && staleCandidate.body?.outcome === 'stale' && staleCandidate.body?.current?.exists === true, JSON.stringify(staleCandidate))
+  check('p1-policy-candidate-does-not-write', readFileSync(policyFile, 'utf8') === policyBeforeCandidate, 'candidate preview left policy.yaml untouched')
+  const unboundCandidate = await page.evaluate(async ({ id, expectedDigest }) => {
+    const response = await fetch('/dsh-session-guard/policy-candidate', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id, content: 'version: 1\ntools: {}\n', expectedDigest }).toString(),
+    })
+    return response.status
+  }, { id: 'session-unknown', expectedDigest: currentPolicyDigest })
+  check('p1-policy-candidate-rejects-unbound-session', unboundCandidate === 403, `status=${unboundCandidate}`)
 
   await sendPrompt('P1-GUARD-READ')
+  const autoApprovalCard = page.locator('[data-approval-key]').first()
+  await autoApprovalCard.waitFor({ state: 'visible', timeout: 45_000 })
+  const autoApprovalText = await autoApprovalCard.innerText()
+  check('p1-auto-ask-host-card', /Officer recommendation|Officer 建议/.test(autoApprovalText) && /approve/.test(autoApprovalText) && /verify independently|独立核对/.test(autoApprovalText), autoApprovalText.slice(0, 600))
+  await autoApprovalCard.getByRole('button', { name: /Allow once|允许一次/i }).click()
   await page.getByText('P1 guard done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })
   await wait(500)
   const observer = readJsonl(observerLog)
@@ -223,7 +344,180 @@ tools:
   check('p1-unconfigured-tools-hidden', lastTools.includes('read') && lastTools.includes('bash') && lastTools.includes('grep')
     && !lastTools.includes('write') && !lastTools.includes('edit') && !lastTools.includes('plugin_manager') && !lastTools.includes('subagent') && !lastTools.includes('web_fetch'), JSON.stringify(lastTools))
   check('p1-guard-status-trusted', guardResponses.some(entry => entry.body.includes('"state":"trusted"')), JSON.stringify(guardResponses.slice(-3)))
+  const autoOfficerChildren = observer.filter(entry => entry.event === 'agent-created' && entry.composedPreset === 'dsh-guard-officer')
+  const globResult = results.find(entry => entry.tool === 'glob')
+  check('p1-auto-ask-officer-child', autoOfficerChildren.length >= 1, JSON.stringify(autoOfficerChildren))
+  check('p1-auto-ask-glob-approved', globResult !== undefined && globResult.isError === false, JSON.stringify(globResult))
+
+  const concurrentPolicy = policyBeforeCandidate + '# external concurrent edit\n'
+  writeFileSync(policyFile, concurrentPolicy)
+  const noGestureSave = await page.evaluate(async ({ id, challenge }) => {
+    const response = await fetch('/dsh-session-guard/policy-save', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id, challenge }).toString(),
+    })
+    return response.status
+  }, { id: details?.id, challenge: changedCandidate.body?.challenge })
+  check('p1-policy-save-requires-navigation', noGestureSave === 403, `status=${noGestureSave}`)
+  const staleSave = await savePolicy({ id: details?.id, challenge: changedCandidate.body?.challenge })
+  check('p1-policy-save-stale', staleSave?.outcome === 'stale' && readFileSync(policyFile, 'utf8') === concurrentPolicy, JSON.stringify(staleSave))
+  writeFileSync(policyFile, policyBeforeCandidate)
+  const saveCandidate = await page.evaluate(async ({ id, content, expectedDigest }) => {
+    const response = await fetch('/dsh-session-guard/policy-candidate', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id, content, expectedDigest }).toString(),
+    })
+    return { status: response.status, body: await response.json() }
+  }, { id: details?.id, content: 'version: 1\ntools: {}\n', expectedDigest: hash(policyFile) })
+  const savedPolicy = 'version: 1\ntools: {}\n'
+  const saved = await savePolicy({ id: details?.id, challenge: saveCandidate.body?.challenge })
+  check('p1-policy-save-cas', saved?.outcome === 'saved' && saved?.digest === hash(policyFile) && readFileSync(policyFile, 'utf8') === savedPolicy, JSON.stringify(saved))
+  const replay = await savePolicy({ id: details?.id, challenge: saveCandidate.body?.challenge })
+  check('p1-policy-save-one-time', replay?.outcome === 'invalid', JSON.stringify(replay))
+
+  const editPolicy = page.getByRole('button', { name: /Edit policy|编辑权限策略/i }).first()
+  await editPolicy.waitFor({ state: 'visible', timeout: 12_000 })
+  let editorOpened = false
+  for (let attempt = 0; attempt < 5 && !editorOpened; attempt += 1) {
+    if (await page.locator('textarea').first().isVisible().catch(() => false)) { editorOpened = true; break }
+    await editPolicy.click()
+    try { await page.locator('textarea').first().waitFor({ state: 'visible', timeout: 4_000 }); editorOpened = true }
+    catch { await wait(250) }
+  }
+  if (!editorOpened) throw new Error('policy editor did not open after clicking Edit policy')
+  const editor = page.locator('textarea').first()
+  await page.getByText(/共享工作区信任|shared workspace trust/i).first().waitFor({ state: 'visible', timeout: 10_000 })
+  check('p1-policy-editor-scope-warning', true, 'editor states the workspace trust scope')
+  await editor.fill(policyBeforeCandidate)
+  await page.getByRole('button', { name: /Preview changes|预览更改/i }).first().click()
+  await page.getByRole('button', { name: /Save policy|保存策略/i }).first().waitFor({ state: 'visible', timeout: 12_000 })
+  check('p1-policy-editor-preview', await page.getByText(/已选工具：bash、glob、grep、read/).first().isVisible(), 'product editor shows effective candidate permissions')
+  const diffText = await page.getByLabel(/Policy diff|策略差异/i).first().textContent()
+  check('p1-policy-editor-diff', typeof diffText === 'string' && diffText.includes('- tools: {}') && diffText.includes('+ tools:') && diffText.includes('+   read:'), 'product editor shows a line diff of the candidate')
+  await page.getByRole('button', { name: /Save policy|保存策略/i }).first().click()
+  await page.getByText(/Policy saved|策略已保存/i).first().waitFor({ state: 'visible', timeout: 15_000 })
+  check('p1-policy-editor-save', readFileSync(policyFile, 'utf8') === policyBeforeCandidate, 'product editor saved the original policy through the navigation gesture')
+  await page.getByText(/^(Changed|已更改)$/).first().waitFor({ state: 'visible', timeout: 12_000 })
+  check('p1-policy-editor-requires-trust', true, 'save does not auto-trust; the changed state is shown')
+  await page.getByRole('button', { name: /Review permissions|查看权限/i }).first().click()
+  const reloadConfirm = page.getByRole('button', { name: /Reload changes|重新加载更改|Confirm enable|确认启用/i }).first()
+  await reloadConfirm.waitFor({ state: 'visible', timeout: 10_000 })
+  await reloadConfirm.click()
+  await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
+  check('p1-policy-editor-retrust', true, 'saved policy required and completed a fresh trust confirmation')
+
+  const autoOfficerCard = page.getByText('Guard approval for glob', { exact: true }).first()
+  await autoOfficerCard.waitFor({ state: 'visible', timeout: 15_000 })
+  check('p1-officer-auto-card', await autoOfficerCard.isVisible() && await page.getByText(/P1 auto officer approved/).first().isVisible(), 'automatic ask review is visible with its recommendation')
+  check('p1-officer-auto-receipt', await page.getByText(/Guard: allowed once|守卫：仅本次允许/i).first().isVisible()
+    && await page.getByText(/Execution: completed|执行：已完成/i).first().isVisible(), 'ask card separates Officer approval, Guard grant and execution receipt')
+  check('p1-officer-delegated-tools', await page.getByText(/Ask-bound tools: glob|自动交给 Officer 的类型：glob/i).first().isVisible(), 'delegated ask type is shown in the Officer panel')
+  check('p1-officer-auto-envelope', await page.getByText(/Effects: execute|效果：execute/i).first().isVisible() && await page.getByText(/Policy revision: 1|策略修订：1/i).first().isVisible(), 'ask-bound review shows effects and policy revision')
+  await sendPrompt('P1-AUTO-TAKEOVER')
+  const vetoApprovalCard = page.locator('[data-approval-key]').first()
+  await vetoApprovalCard.waitFor({ state: 'visible', timeout: 20_000 })
+  const vetoApprovalText = await vetoApprovalCard.innerText()
+  await vetoApprovalCard.getByRole('button', { name: /^(Reject|拒绝)$/i }).click()
+  await page.getByText('P1 auto takeover done', { exact: true }).first().waitFor({ state: 'visible', timeout: 20_000 })
+  const autoAfter = readJsonl(observerLog)
+  const autoDenied = autoAfter.find(entry => entry.event === 'tool-result' && entry.sessionId === guardSession && entry.tool === 'glob'
+    && String(entry.arguments?.path ?? '').includes('takeover') && entry.isError === true)
+  await page.getByText(/Guard: denied|守卫：拒绝/i).first().waitFor({ state: 'visible', timeout: 8_000 })
+  check('p1-auto-ask-user-veto', autoDenied !== undefined && /Officer recommendation|Officer 建议/.test(vetoApprovalText)
+    && await page.getByText(/Guard: denied|守卫：拒绝/i).first().isVisible(), JSON.stringify(autoDenied))
+  const vetoCard = page.getByRole('group', { name: /Guard approval for glob/i }).filter({ hasText: 'allowed/takeover' }).first()
+  check('p1-auto-ask-officer-recommendation-overridden', await vetoCard.isVisible().catch(() => false)
+    && await vetoCard.getByText(/Officer approved|Officer 已批准/i).first().isVisible().catch(() => false)
+    && await vetoCard.getByText(/Guard: denied|守卫：拒绝/i).first().isVisible().catch(() => false), 'Officer recommendation did not authorize the tool; the human host card denied it')
+  const askOfficer = page.getByRole('button', { name: /Ask Officer|交给 Officer 审查/i }).first()
+  await askOfficer.waitFor({ state: 'visible', timeout: 15_000 })
+  check('p1-officer-ui-advisory', await page.getByText(/All Officer reviews are advisory|所有 Officer 审查都是建议性的/i).first().isVisible(), 'all Officer reviews are advisory and host approval remains required')
+  await askOfficer.click()
+  await page.getByLabel(/Review title|审查标题/i).first().fill('P1-OFFICER-APPROVE')
+  await page.getByLabel(/Check items|检查项/i).first().fill('Check the allowed file')
+  await page.getByLabel(/Allowed paths|允许读取的路径/i).first().fill(allowedFile)
+  await page.getByRole('button', { name: /Start review|开始审查/i }).first().click()
+  await page.getByText(/P1 officer approved/).first().waitFor({ state: 'visible', timeout: 20_000 })
+  check('p1-officer-ui-approved', await page.getByText(/P1 officer approved/).first().isVisible(), 'Officer review completed with a structured recommendation')
+  await page.getByRole('button', { name: /Ask Officer|交给 Officer 审查/i }).first().click()
+  await page.getByLabel(/Review title|审查标题/i).first().fill('P1-OFFICER-TAKEOVER')
+  await page.getByLabel(/Check items|检查项/i).first().fill('Wait for a user takeover')
+  await page.getByLabel(/Allowed paths|允许读取的路径/i).first().fill(allowedFile)
+  await page.getByRole('button', { name: /Start review|开始审查/i }).first().click()
+  await page.getByText(/Reviewing…|审查中…/i).first().waitFor({ state: 'visible', timeout: 12_000 })
+  await page.getByRole('button', { name: /Reject|拒绝/i }).first().click()
+  const takeoverCard = page.getByRole('group', { name: /P1-OFFICER-TAKEOVER/ }).first()
+  await takeoverCard.getByText(/Rejected|已拒绝/i).first().waitFor({ state: 'visible', timeout: 12_000 })
+  check('p1-officer-ui-takeover', await takeoverCard.isVisible() && await takeoverCard.getByText(/Taken over by user|用户已接管/i).first().isVisible(), 'user takeover settled the review')
+  await wait(5500)
+  check('p1-officer-ui-takeover-late-discarded', await takeoverCard.isVisible() && !(await page.getByText('late officer result', { exact: false }).first().isVisible().catch(() => false)), 'the 5s delayed Officer result did not overwrite the user takeover')
+  await page.getByRole('button', { name: /Ask Officer|交给 Officer 审查/i }).first().click()
+  await page.getByLabel(/Review title|审查标题/i).first().fill('P1-OFFICER-CANCEL')
+  await page.getByLabel(/Check items|检查项/i).first().fill('Cancel this review')
+  await page.getByLabel(/Allowed paths|允许读取的路径/i).first().fill(allowedFile)
+  await page.getByRole('button', { name: /Start review|开始审查/i }).first().click()
+  await page.getByText(/Reviewing…|审查中…/i).first().waitFor({ state: 'visible', timeout: 12_000 })
+  await page.getByRole('button', { name: /Cancel review|撤回审查/i }).first().click()
+  const cancelCard = page.getByRole('group', { name: /P1-OFFICER-CANCEL/ }).first()
+  await cancelCard.getByText(/^(Cancelled|已撤回)$/).first().waitFor({ state: 'visible', timeout: 12_000 })
+  check('p1-officer-ui-cancel', await cancelCard.isVisible(), 'user cancel settled the manual Officer review')
+  await page.getByRole('button', { name: /Ask Officer|交给 Officer 审查/i }).first().click()
+  await page.getByLabel(/Review title|审查标题/i).first().fill('P1-H1-TIMEOUTREASON')
+  await page.getByLabel(/Check items|检查项/i).first().fill('Check reason-label separation')
+  await page.getByLabel(/Allowed paths|允许读取的路径/i).first().fill(allowedFile)
+  await page.getByRole('button', { name: /Start review|开始审查/i }).first().click()
+  const approvedWithTimeoutReason = page.getByRole('group', { name: /P1-H1-TIMEOUTREASON.*(Approved|已批准)/i }).first()
+  await approvedWithTimeoutReason.waitFor({ state: 'visible', timeout: 15_000 })
+  check('p1-officer-h1-reason-not-status', await approvedWithTimeoutReason.isVisible()
+    && await page.getByRole('group', { name: /P1-H1-TIMEOUTREASON.*(Expired|已过期)/i }).count() === 0,
+    'untrusted decision reason cannot turn an approved review into expired UI state')
   await page.screenshot({ path: join(EVIDENCE, 'ui.png'), fullPage: true })
+  renameSync(join(workspace, '.dsh-guard'), join(workspace, '.guard-data-p4'))
+  symlinkSync(join(workspace, '.guard-data-p4'), join(workspace, '.dsh-guard'), 'dir')
+  const linkedPolicy = await page.evaluate(async id => {
+    const response = await fetch('/dsh-session-guard/policy', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id }).toString(),
+    })
+    return { status: response.status, body: await response.json() }
+  }, details?.id)
+  check('p1-policy-source-symlink-rejected', linkedPolicy.status === 200 && linkedPolicy.body?.outcome === 'unavailable' && /symlink/i.test(linkedPolicy.body?.reason ?? ''), JSON.stringify(linkedPolicy))
+  unlinkSync(join(workspace, '.dsh-guard'))
+  rmSync(join(workspace, '.guard-data-p4'), { recursive: true, force: true })
+  await page.getByText(/^(Paused|已暂停)$/).first().waitFor({ state: 'visible', timeout: 12_000 })
+  await page.getByRole('button', { name: /Edit policy|编辑权限策略/i }).first().click()
+  const createEditor = page.locator('textarea').first()
+  await createEditor.waitFor({ state: 'visible', timeout: 10_000 })
+  const initialTemplate = 'version: 1\ntools:\n  read:\n    read:\n      allow: [src]\n      default: deny'
+  check('p1-policy-create-template', (await createEditor.inputValue()) === initialTemplate, 'missing policy opens the editor with the policy template')
+  await page.getByRole('button', { name: /Preview changes|预览更改/i }).first().click()
+  await page.getByRole('button', { name: /Save policy|保存策略/i }).first().waitFor({ state: 'visible', timeout: 12_000 })
+  await page.getByRole('button', { name: /Save policy|保存策略/i }).first().click()
+  await page.getByText(/Policy saved|策略已保存/i).first().waitFor({ state: 'visible', timeout: 15_000 })
+  check('p1-policy-create-saved', existsSync(policyFile) && readFileSync(policyFile, 'utf8') === initialTemplate
+    && (statSync(join(workspace, '.dsh-guard')).mode & 0o777) === 0o700 && (statSync(policyFile).mode & 0o777) === 0o600, 'product editor created the initial policy file with private modes')
+  await page.getByRole('button', { name: /Review permissions|查看权限/i }).first().click()
+  const createConfirm = page.getByRole('button', { name: /Reload changes|重新加载更改|Confirm enable|确认启用/i }).first()
+  await createConfirm.waitFor({ state: 'visible', timeout: 10_000 })
+  await createConfirm.click()
+  await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
+  check('p1-policy-create-trusted', true, 'initial policy required and completed refresh confirmation')
+  const ensureGuardSidebar = async () => {
+    const visible = async () => await page.locator('[data-dsh-session-guard-sidebar]').isVisible().catch(() => false)
+    if (await visible()) return true
+    const open = page.getByRole('button', { name: /Open right sidebar/i })
+    if (await open.count() && await open.first().isVisible().catch(() => false)) { await open.first().click(); await wait(400) }
+    if (await visible()) return true
+    const guide = page.getByText(/Session permission control|会话权限控制/i)
+    if (await guide.count() && await guide.first().isVisible().catch(() => false)) { await guide.first().click(); await wait(400) }
+    if (await visible()) return true
+    const newTab = page.getByRole('button', { name: /New tab/i })
+    if (await newTab.count() && await newTab.first().isVisible().catch(() => false)) { await newTab.first().click(); await wait(300) }
+    const guideAgain = page.getByText(/Session permission control|会话权限控制/i)
+    if (await guideAgain.count() && await guideAgain.first().isVisible().catch(() => false)) { await guideAgain.first().click(); await wait(400) }
+    return await visible()
+  }
+  check('p1-guard-right-sidebar-panel', await ensureGuardSidebar(), 'session permissions open in the host right sidebar')
 } catch (error) {
   check('p1-fatal', false, error?.stack ?? String(error))
 } finally {

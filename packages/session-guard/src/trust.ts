@@ -45,6 +45,7 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
   const fresh = (): Fresh => {
     const config: GuardConfig | undefined = read()
     if (!config?.context?.subject || config.context.subject.product !== "guard") throw new Error("guard trust requires a guard session")
+    if (config.sourceId.startsWith('pending:')) throw new Error('candidate policy source cannot be trusted')
     const { context } = config, subject = context.subject
     const preview = previewConfig(config, sandbox?.())
     const binding: Binding = Object.freeze({
@@ -341,6 +342,7 @@ function createTrustStore(homeInput: string, userId: string): Readonly<{
   const assertOpen = (): void => { if (closed) dbFail('trust store is closed') }
   const makeKey = (config: GuardConfig, digest: string): DbKey => {
     if (config === null || typeof config !== 'object') dbFail('trust store configuration is invalid')
+    if (typeof config.sourceId !== 'string' || config.sourceId.startsWith('pending:')) dbFail('candidate policy source cannot be trusted')
     const workspace = config.context.workspace
     if (workspace === home || workspace.startsWith(home + '/') || home.startsWith(workspace + '/')) dbFail('trust store overlaps workspace')
     return Object.freeze({ userId: ownerId, rootId: dbText(config.rootId), sourceId: dbText(config.sourceId), contentDigest: dbText(config.digest), effectiveDigest: dbText(digest) })

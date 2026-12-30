@@ -1,6 +1,7 @@
 import { fileChanges, mutationsFor, type Mutation } from './file-changes.ts'
 import { nativeLifetime, type NativeSession, webLifetime } from './dispose.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
 import type { Installation, TerminalService, ProgramName, Agent, Binding, Execution, Host, HostScope, Product, WebName, WebPolicy } from './services.ts'
 
 import { DENIED, WEB_DENIED, WEB_NAMES, bindingCurrent, freezeBinding, isWebName, present, record,
@@ -57,6 +58,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
   const approvals = new ApprovalBroker()
   const approvedCalls = new WeakSet<Execution>()
   const approvedRequests = new WeakMap<Execution, string>()
+  const officerApproved = new WeakMap<Execution, string>()
   let installed: ReadonlyMap<string, object> = new Map()
   let terminals: TerminalService | undefined
   const leases = new Map<Agent, Lease>(), states = new WeakMap<Agent, State>()
@@ -95,7 +97,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     } catch { return false }
   }
   type ApprovalNeed = Readonly<{
-    summary: string; reason: string; details: string
+    summary: string; reason: string; details: string; effects: readonly string[]
     displayReason: Readonly<{ en: string; zh: string }>
   }>
   type ApprovalRequirement =
@@ -127,7 +129,8 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
         en: `Guard requests approval for ${exec.name}. ${summary}. Policy: ${decision.reason}`,
         zh: `会话守卫请求批准 ${exec.name}：${summary}。策略：${decision.reason}`,
       })
-      return { kind: 'ask', need: Object.freeze({ summary, reason, details: JSON.stringify({ summary, policy: decision.reason }), displayReason }) }
+      const effectLabels = Object.freeze(effects.map(effect => effect.effect === 'read' || effect.effect === 'write' ? `${effect.effect}:${effect.target}` : effect.effect))
+      return { kind: 'ask', need: Object.freeze({ summary, reason, details: JSON.stringify({ summary, policy: decision.reason }), displayReason, effects: effectLabels }) }
     } catch { return { kind: 'deny', reason: `guard approval evaluation failed for ${exec.name}` } }
   }
   async function preExecute(exec: Execution, next: () => Promise<unknown>): Promise<unknown> {
@@ -145,35 +148,78 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     if (requirement === undefined) return next()
     if (requirement.kind === 'deny') return { kind: 'deny', reason: requirement.reason }
     const need = requirement.need
+    const id = randomUUID()
+    let officerAttempted = false
+    let officerAdvisory: Awaited<ReturnType<NonNullable<Host['askOfficer']>>> | undefined
+    const reportOfficer = (outcome: 'allowed' | 'denied' | 'fallback' | 'apply-failed' | 'expired' | 'cancelled', execution?: 'executed' | 'failed'): void => {
+      if (ctx.reportOfficer === undefined) return
+      try { ctx.reportOfficer({ agent: exec.agent, askId: id, sessionId: lease.context.subject.session, outcome, ...(execution === undefined ? {} : { execution }) }) } catch {}
+    }
+    if (ctx.askOfficer !== undefined) {
+      officerAttempted = true
+      try {
+        officerAdvisory = await ctx.askOfficer({
+          agent: exec.agent, askId: id, sessionId: lease.context.subject.session, generation: lease.context.subject.generation,
+          workspace: lease.context.workspace, policyRevision: lease.context.revision,
+          tool: exec.name, summary: need.summary, reason: need.reason, details: need.details, effects: need.effects,
+          ...(exec.callId === undefined ? {} : { callId: exec.callId }), ...(exec.signal === undefined ? {} : { signal: exec.signal }),
+        })
+      } catch {}
+    }
+    // Officer reviews are advisory. The human host approval below is the only
+    // path that grants Guard execution, and a Guard lease revoked during the
+    // review fails closed without asking the host to approve.
+    if (officerAttempted && !validLease(exec.agent, lease)) {
+      reportOfficer('denied')
+      return { kind: 'deny', reason: 'guard session is no longer active' }
+    }
+    // Start the human approval window only after the advisory Officer review,
+    // so a slow review cannot consume the user's response time.
     const now = Date.now()
     const opened = approvals.open({
+      id,
       sessionId: lease.context.subject.session, generation: lease.context.subject.generation,
       revision: lease.context.revision, tool: exec.name,
       ...(exec.callId === undefined ? {} : { callId: exec.callId }),
       reason: need.reason, details: need.details, createdAt: now, deadline: now + APPROVAL_WINDOW_MS, executionWindowMs: APPROVAL_EXECUTION_WINDOW_MS,
     })
-    if (!opened.ok) return { kind: 'deny', reason: `guard approval unavailable: ${opened.error.message}` }
-    const id = opened.value.request.id
+    if (!opened.ok) {
+      if (officerAttempted) reportOfficer('denied')
+      return { kind: 'deny', reason: `guard approval unavailable: ${opened.error.message}` }
+    }
+    if (officerAttempted) reportOfficer('fallback')
     const controller = new AbortController()
     let timedOut = false
     const timer = setTimeout(() => { timedOut = true; controller.abort() }, APPROVAL_WINDOW_MS)
     const signal = exec.signal === undefined ? controller.signal : AbortSignal.any([exec.signal, controller.signal])
+    const advisory = officerAdvisory === undefined ? undefined : `${officerAdvisory.decision}`.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 600)
+    const displayReason = advisory === undefined ? need.displayReason : Object.freeze({
+      en: need.displayReason.en + '\nOfficer recommendation (advisory, untrusted): ' + advisory + '. Details are in the Officer panel; verify independently.',
+      zh: need.displayReason.zh + '\nOfficer 建议（仅供参考、不可信）：' + advisory + '。详情见 Officer 面板；请独立核对。',
+    })
     let outcome: 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable' = 'unavailable'
     try {
       if (ctx.approval === undefined) outcome = 'unavailable'
       else outcome = await ctx.approval.request({
         agent: exec.agent, toolName: exec.name, ...(exec.callId === undefined ? {} : { callId: exec.callId }),
-        reason: need.reason, displayReason: need.displayReason, signal,
+        reason: need.reason, displayReason, signal,
       })
     } catch { outcome = 'unavailable' } finally { clearTimeout(timer) }
     const at = Date.now()
     if (outcome === 'allowed-once' && !timedOut && at < now + APPROVAL_WINDOW_MS) {
+      if (!validLease(exec.agent, lease)) {
+        approvals.decide(id, 'cancel', at, 'host')
+        reportOfficer('denied')
+        return { kind: 'deny', reason: 'guard session is no longer active' }
+      }
       const decision = approvals.decide(id, 'allow-once', at, 'host')
       if (decision.ok) {
         const consumed = approvals.consume(id, at, exec.callId)
         if (consumed.ok) {
           approvedCalls.add(exec)
           approvedRequests.set(exec, id)
+          officerApproved.set(exec, id)
+          reportOfficer('allowed')
           return next()
         }
       }
@@ -181,6 +227,11 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     if (timedOut || at >= now + APPROVAL_WINDOW_MS) approvals.sweep(at)
     else if (outcome === 'rejected' || outcome === 'unavailable') approvals.decide(id, 'deny', at, 'host')
     else if (outcome === 'cancelled') approvals.decide(id, 'cancel', at, 'host')
+    if (officerAttempted) {
+      if (outcome === 'allowed-once') reportOfficer('apply-failed')
+      else if (timedOut || at >= now + APPROVAL_WINDOW_MS) reportOfficer('expired')
+      else reportOfficer(outcome === 'cancelled' ? 'cancelled' : 'denied')
+    }
     return { kind: 'deny', reason: outcome === 'cancelled' || timedOut ? 'guard approval cancelled' : 'guard approval denied' }
   }
   function toolResult(exec: Execution, result: unknown): void {
@@ -189,6 +240,11 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     approvedRequests.delete(exec)
     const failed = record(result) && result.isError === true
     approvals.settle(id, failed ? 'failed' : 'executed', Date.now())
+    const officerId = officerApproved.get(exec)
+    if (officerId !== undefined && ctx.reportOfficer !== undefined) {
+      officerApproved.delete(exec)
+      try { ctx.reportOfficer({ agent: exec.agent, askId: officerId, sessionId: exec.agent.session.id, outcome: 'allowed', execution: failed ? 'failed' : 'executed' }) } catch {}
+    }
   }
   function live(exec: Execution, state: Generation['state']): Lease | undefined {
     if (exec.host || !state.active || closed) return undefined

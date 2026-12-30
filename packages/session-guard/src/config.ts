@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import { parseDocument } from 'yaml'
 import { canonicalPath, compilePolicy, coversPath, supportsAsk } from '@dsh-session-guard/policy'
 import type { Backend, Capability, Context, PathRule, Rules, Snapshot, ToolPolicy, Verdict } from '@dsh-session-guard/policy'
@@ -311,10 +311,101 @@ function relaxedTools(tools: readonly ToolPolicy[]): readonly ToolPolicy[] {
   return tools.map(tool => Object.freeze({ ...tool, template: Object.freeze(relaxRules(tool.template)) }))
 }
 
-export function readConfig(context: Context, registry: readonly Capability[]): GuardConfig {
+function readWorkspaceRootId(workspace: string): string {
+  const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  let rootFd = -1
+  try {
+    rootFd = io('context.workspace', 'provide an existing real workspace directory', () => openSync(workspace, flags))
+    const rootStat = io('context.workspace', 'provide an existing real workspace directory', () => fstatSync(rootFd, { bigint: true }))
+    const real = io('context.workspace', 'provide a real workspace directory without symlinks', () => realpathSync('/proc/self/fd/' + rootFd))
+    if (real !== workspace) fail('context.workspace', 'provide a real workspace directory without symlinks or aliases')
+    return `${rootStat.dev}:${rootStat.ino}`
+  } finally {
+    closeQuietly(rootFd)
+  }
+}
+
+export function readConfigCandidate(context: Context, registry: readonly Capability[], text: string): GuardConfig {
   const frozenContext = freezeContext(context)
+  if (typeof text !== 'string') fail('policy.source', 'provide the policy text as a UTF-8 string')
+  const bytes = Buffer.from(text, 'utf8')
+  if (bytes.length < 1 || bytes.length > MAX_POLICY_BYTES) fail('policy.source', `use policy.yaml between 1 and ${MAX_POLICY_BYTES} bytes`)
   const workspace = frozenContext.workspace
-  const source = readSource(workspace)
+  const control = workspace === '/' ? '/' + POLICY_DIR : workspace + '/' + POLICY_DIR
+  const source = control + '/' + POLICY_FILE
+  const rootId = readWorkspaceRootId(workspace)
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  return compileConfigFromSource(frozenContext, registry, { rootId, sourceId: `pending:${digest}`, digest, source, text })
+}
+
+export type PolicyDocument = Readonly<{ exists: boolean; content?: string; digest?: string; source?: string }>
+export type PolicyVersion = Readonly<{ exists: boolean; digest?: string }>
+export class PolicyConflict extends Error {}
+
+function policyControlPath(workspace: string): string {
+  return workspace === '/' ? '/' + POLICY_DIR : workspace + '/' + POLICY_DIR
+}
+
+export function readPolicyDocument(workspace: string): PolicyDocument {
+  if (typeof workspace !== 'string' || canonicalPath('.', workspace) !== workspace) fail('context.workspace', 'provide one canonical absolute workspace directory')
+  readWorkspaceRootId(workspace)
+  const control = policyControlPath(workspace), source = control + '/' + POLICY_FILE
+  let directory: ReturnType<typeof lstatSync>
+  try { directory = lstatSync(control) } catch (error) {
+    if ((error as { code?: string })?.code === 'ENOENT') return Object.freeze({ exists: false })
+    return fail('policy.source', 'read the policy directory')
+  }
+  if (!directory.isDirectory() || directory.isSymbolicLink()) fail('policy.source', 'remove symlinks or aliases from .dsh-guard')
+  if (io('policy.source', 'read the policy directory', () => realpathSync(control)) !== control) fail('policy.source', 'remove symlinks or aliases from .dsh-guard')
+  let file: ReturnType<typeof lstatSync>
+  try { file = lstatSync(source) } catch (error) {
+    if ((error as { code?: string })?.code === 'ENOENT') return Object.freeze({ exists: false })
+    return fail('policy.source', 'read policy.yaml')
+  }
+  if (!file.isFile() || file.isSymbolicLink() || file.nlink !== 1) fail('policy.source', 'use a regular policy.yaml with exactly one name')
+  const read = readSource(workspace)
+  return Object.freeze({ exists: true, content: read.text, digest: read.digest, source: read.source })
+}
+
+export function writePolicyDocument(workspace: string, expected: PolicyVersion, content: string): PolicyDocument {
+  if (typeof workspace !== 'string' || canonicalPath('.', workspace) !== workspace) fail('context.workspace', 'provide one canonical absolute workspace directory')
+  readWorkspaceRootId(workspace)
+  if (typeof content !== 'string') fail('policy.source', 'provide the policy text as a UTF-8 string')
+  const bytes = Buffer.from(content, 'utf8')
+  if (bytes.length < 1 || bytes.length > MAX_POLICY_BYTES) fail('policy.source', `use policy.yaml between 1 and ${MAX_POLICY_BYTES} bytes`)
+  const control = policyControlPath(workspace), source = control + '/' + POLICY_FILE
+  let directory: ReturnType<typeof lstatSync>
+  try { directory = lstatSync(control) } catch (error) {
+    if ((error as { code?: string })?.code !== 'ENOENT') return fail('policy.source', 'inspect the policy directory')
+    io('policy.source', 'create a real .dsh-guard directory in the workspace', () => mkdirSync(control, { mode: 0o700 }))
+    directory = lstatSync(control)
+  }
+  if (!directory.isDirectory() || directory.isSymbolicLink()) fail('policy.source', 'remove symlinks or aliases from .dsh-guard')
+  if (io('policy.source', 'create the policy directory', () => realpathSync(control)) !== control) fail('policy.source', 'remove symlinks or aliases from .dsh-guard')
+  const current = readPolicyDocument(workspace)
+  if (current.exists !== expected.exists || (expected.exists && current.digest !== expected.digest)) throw new PolicyConflict('policy source changed before save')
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  const temporary = control + '/.' + POLICY_FILE + '.' + randomBytes(8).toString('hex') + '.tmp'
+  let fd = -1
+  try {
+    fd = io('policy.source', 'create a temporary policy file', () => openSync(temporary, 'wx', 0o600))
+    let offset = 0
+    while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset)
+    fsyncSync(fd)
+    closeSync(fd); fd = -1
+    io('policy.source', 'replace policy.yaml', () => renameSync(temporary, source))
+  } catch (error) {
+    closeQuietly(fd)
+    try { unlinkSync(temporary) } catch {}
+    throw error
+  }
+  const written = readPolicyDocument(workspace)
+  if (!written.exists || written.digest !== digest || written.content !== content) throw new Error('policy source changed while it was written')
+  return written
+}
+
+function compileConfigFromSource(frozenContext: Context, registry: readonly Capability[], source: SourceRead): GuardConfig {
+  const workspace = frozenContext.workspace
   const doc = parsePolicy(source.text)
   onlyKeys(doc, TOP_KEYS, 'policy', 'use only version, sandboxBackend, and tools')
   if (doc.get('version') !== 1) fail('policy.version', 'set version to the integer 1')
@@ -350,4 +441,11 @@ export function readConfig(context: Context, registry: readonly Capability[]): G
     context: frozenContext, rootId: source.rootId, sourceId: source.sourceId, digest: source.digest,
     snapshot: compiled.value, bodySnapshot: body.value, source: source.source, tools: Object.freeze([...names]),
   })
+}
+
+export function readConfig(context: Context, registry: readonly Capability[]): GuardConfig {
+  const frozenContext = freezeContext(context)
+  const workspace = frozenContext.workspace
+  const source = readSource(workspace)
+  return compileConfigFromSource(frozenContext, registry, source)
 }

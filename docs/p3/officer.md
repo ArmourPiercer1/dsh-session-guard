@@ -42,7 +42,7 @@ Officer 只把结构化决定（`decision`/`reason`/`evidence`/`uncertainties`�
 
 所有成功、拒绝、转用户、超时、取消、模型失败和接管都经过同一清理路径：停止绑定、`activation.dispose()`（5 秒上限）、等待或丢弃迟到的结果，然后才结算调用方。实测验证：
 
-- `approve`/`reject`/`escalate` 的结构化决定（含 `uncertainties` 返回）；
+- `approve`/`reject`/`escalate` 的结构化决定（含 `uncertainties` 返回）；服务结果现在带权威 `settledBy`（officer/user/timeout/error），供 P4 UI 区分，不从模型 reason 推断状态；
 - 非法 evidence 引用（越界/未配置技能）与多行 reason/uncertainties 均转入 `officer-invalid-decision`，父结果不含 sentinel；
 - 没有结构化提交时交还用户（`officer-*`）；
 - 超时 300 ms 的子请求返回 `escalate/timeout`，迟到结果不生效；
@@ -50,7 +50,7 @@ Officer 只把结构化决定（`decision`/`reason`/`evidence`/`uncertainties`�
 - cancel 抛出取消错误并清理；
 - 每个请求的子 Agent 在返回前从 live Agents 移除，内部 `pending` 清空；
 - 子会话在首步之前显示 `sandboxOverride: read-only` 和 `approvalOverride: never`；`tools/pre-execute` 观察器在子会话第一次工具调用时也记录到 read-only，而不是只查稍后的 live state；
-- 父会话/工作区、`.dsh-guard` 符号链接目标、默认技能根请求、未批准技能/路径、父会话单 active 均作为负例被拒绝。
+- 父会话/工作区、`.dsh-guard` 符号链接目标、默认技能根请求、未批准技能/路径、父会话单 active 均作为负例被拒绝。invalid `allowedPaths` 的 realpath/stat 错误收敛为 bounded 的 `officer allowed path ...` 文案，不把 raw ENOENT 绝对路径带回调用方。
 
 父子会话使用唯一子名称（`officer-xxxx`），因此同一父会话可顺序发起多个请求；P3 实测连续多个请求不共享旧的授权或范围上下文。
 

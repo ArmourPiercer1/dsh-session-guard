@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 
 import { join } from 'node:path'
 import { decide, type Capability, type Context, type Effect } from '@dsh-session-guard/policy'
 import { openSession } from '../../../packages/execution/src/session.ts'
-import { readConfig, type GuardConfig } from '../../../packages/session-guard/src/config.ts'
+import { PolicyConflict, readConfig, readConfigCandidate, readPolicyDocument, writePolicyDocument, type GuardConfig } from '../../../packages/session-guard/src/config.ts'
 import { previewConfig } from '../../../packages/session-guard/src/preview.ts'
 import { createGuardTrust, type Challenge } from '../../../packages/session-guard/src/trust.ts'
 import { newHome } from '../support/home.mjs'
@@ -74,6 +74,25 @@ tools:
   assert.equal(config.source, file); assert.equal(config.snapshot.backend, 'landlock')
   assert.deepEqual(config.tools, ['bash', 'grep', 'read', 'web_fetch', 'web_search'])
   assert.ok(config.rootId.length > 0 && config.sourceId.length > 0); assert.match(config.digest, /^[0-9a-f]{64}$/)
+
+  const candidate = readConfigCandidate(ctx(), caps, policyYaml)
+  assert.deepEqual(candidate.tools, config.tools)
+  assert.equal(candidate.digest, config.digest)
+  assert.match(candidate.sourceId, /^pending:/)
+  assert.equal(verdict(candidate, 'web_search', { effect: 'web' }), 'allow')
+  refused(() => readConfigCandidate(ctx(), caps, 'version: 1\ntools: {\n'))
+  const changedCandidate = readConfigCandidate(ctx(), caps, changedYaml)
+  assert.equal(verdict(changedCandidate, 'web_search', { effect: 'web' }), 'deny')
+  assert.equal(verdict(changedCandidate, 'web_fetch', { effect: 'web' }), 'allow')
+  assert.notEqual(changedCandidate.digest, config.digest)
+  let candidateActivated = false
+  const candidateTrust = createGuardTrust(privateHome, () => readConfigCandidate(ctx(), caps, policyYaml), () => { candidateActivated = true }, 'candidate-only')
+  assert.throws(() => candidateTrust.begin(), /candidate policy source cannot be trusted/)
+  assert.equal(candidateActivated, false)
+  candidateTrust.close()
+  const emptyWorkspace = await newHome('guard-candidate')
+  const noFileCandidate = readConfigCandidate(ctx('s9', 1, emptyWorkspace, 0), caps, policyYaml)
+  assert.deepEqual(noFileCandidate.tools, config.tools)
 
   const alias = join(workspace, 'workspace-alias'); symlinkSync(workspace, alias, 'dir')
   assert.throws(() => readConfig(ctx('s1', 1, alias), caps), /field context\.workspace:/)
@@ -178,4 +197,14 @@ tools:
   refused(() => restarted.confirm(expiring))
   t.mock.timers.reset()
   assert.equal(restartedStops, 1); refused(() => restarted.current()); restarted.close()
+  const document = readPolicyDocument(workspace)
+  assert.equal(document.exists, true); assert.equal(document.content, policyYaml); assert.ok(document.digest)
+  assert.throws(() => writePolicyDocument(workspace, { exists: true, digest: '0'.repeat(64) }, changedYaml), PolicyConflict)
+  const written = writePolicyDocument(workspace, { exists: true, digest: document.digest }, changedYaml)
+  assert.equal(written.exists, true); assert.equal(readPolicyDocument(workspace).content, changedYaml)
+  assert.throws(() => writePolicyDocument(workspace, { exists: false }, policyYaml), PolicyConflict)
+  const empty = await newHome('guard-policy-file')
+  assert.equal(readPolicyDocument(empty).exists, false)
+  assert.equal(writePolicyDocument(empty, { exists: false }, policyYaml).exists, true)
+  assert.equal(readPolicyDocument(empty).content, policyYaml)
 })

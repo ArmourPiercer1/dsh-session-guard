@@ -1,5 +1,7 @@
 # P5 Team 消费者
 
+**后续审查 · [Issue #16](https://github.com/ArmourPiercer1/dsh-session-guard/issues/16)**　[单预设与 Agent 工具注册表的对照实验](../../tests/p5/scoped-root/README.md)验证了另一种装配方式。建议继续做固定协作操作与真实 Team 的最小集成。下文的阻塞结论仍适用于任意第二 provider 和通用 adopt。P5 产品验收与 P6 发布仍待完成。
+
 状态：**P5/P6 未完成**。本文记录 2026-12-30 的架构调研、当前已落地的 Guard 协议增量，以及受管模式仍需解决的公开契约缺口。完整只读调研见忽略目录 `.artifacts/research/p5-architecture.md`；Team 应用真实要求见 `docs/plan.md` P5。
 
 ## 已落地的第一切片：Guard sessionGuard 协议 v1.1（协议/租约生命周期）

@@ -1,0 +1,29 @@
+2026-12-30  Linux x64, Node v24.22.3, npm 11.19.0, DSH 0.3.0-rc.1
+First replay: baseline/revoke/unload passed. Patched protocol suite 5/6.
+tests/p5/service-contract.test.mjs:157 expected expired, observed active.
+Unmodified reruns: clean baseline 6/6, same patched snapshot 6/6.
+Fresh complete replay below (selected output, timings omitted).
+DSH bb6cdc38265d7e445b9ae6e18ff025cc918a9b87
+32973f2c22646c67ed66d1081f08f2915a75408a197b2159eec0994637590bdd  packages/preset/agent-preset-registry/lib/index.js
+836457f3df579106bf98dd8ce63771e0648531f2a55a03803b79841a60d7b1b2  packages/core/tools/lib/index.js
+07026a213af595f0cef8dfe1a49e283c9772d7eeda8115b3f9c35501e6760eb5  packages/test-support/agent-loop-testkit/lib/index.js
+Guard a4a72ae83bc4ebdc5db5d50fab748e35a64418b6
+Guard archive SHA-256 41e8fde3d9eb1c70eb1a403b026a4c0ab8c250f824e5181be0dbb7d58e3f8f99
+PASS baseline substitute invocations 0
+Guard archive SHA-256 26ab19749daf1ca63497fac63a8c1a2e046938bc7c7ffd9ce1df66df504df436
+revoke before trust []
+revoke before lease []
+revoke active ["read","team_status"]
+revoke resource revoked ["team_status"]
+revoke closed []
+PASS revoke substitute invocations 0
+unload before trust []
+unload before lease []
+unload active ["read","team_status"]
+unload Guard disposed with active lease []
+PASS unload substitute invocations 0
+ℹ tests 6
+ℹ pass 6
+ℹ fail 0
+ℹ skipped 0
+PASS isolated P5 scoped-root probe (synthetic collaboration only)

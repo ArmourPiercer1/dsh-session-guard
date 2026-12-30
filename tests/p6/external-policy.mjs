@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname } from 'node:path'
@@ -19,7 +20,7 @@ for (let index = 0; index < 100; index += 1) {
 const mcpNames = []
 for (let index = 0; index < 10; index += 1) for (const tool of ['echo', 'label']) mcpNames.push(`mcp__poc${index}__${tool}`)
 const lateNames = ['mcp__late__echo', 'mcp__late__label']
-const external = { ...Object.fromEntries([...Object.entries(extraModes), ...mcpNames.map(name => [name, 'allow']), ...lateNames.map(name => [name, 'allow'])]), hidden_extra: 'allow' }
+const external = { ...Object.fromEntries([...Object.entries(extraModes), ...mcpNames.map(name => [name, 'allow']), ...lateNames.map(name => [name, 'allow'])]), hidden_extra: 'allow', pinned_extra: 'allow' }
 // The external map is explicit; the absent failed/late MCP tools must still be
 // reviewable entries, not silently dropped or treated as an invalid policy.
 const externalYaml = Object.entries(external).map(([name, mode]) => `  ${name}: ${mode}`).join('\n')
@@ -62,13 +63,15 @@ try {
   assert.equal(ctx.tools.getAll().filter(tool => /^mcp__poc\d__/.test(tool.name)).length, 18)
   assert.equal(ctx.tools.getAll().some(tool => /^mcp__failed__/.test(tool.name)), false)
 
-  const { agent } = await createAgent(ctx, world, 'dsh-guard-v040')
-  ctx.tools.register({
-    name: 'hidden_extra', description: 'P6 hidden external tool.',
-    parameters: { type: 'object', properties: {}, additionalProperties: false },
-    output: { schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] }, render: (_a, v) => [{ type: 'text', text: String(v.ok) }] },
-    async execute() { return { ok: true } },
+  const rawTool = (name, description) => ({
+    name, description,
+    parameters: { type: 'object', properties: { value: { type: 'string' } }, additionalProperties: false },
+    output: { schema: { type: 'object', properties: { ok: { type: 'boolean' }, version: { type: 'string' } }, required: ['ok'] }, render: (_a, v) => [{ type: 'text', text: `${v.ok}:${v.version ?? ''}` }] },
+    async execute() { return { ok: true, version: description } },
   })
+  const disposePinned = ctx.tools.register(rawTool('pinned_extra', 'v1'))
+  ctx.tools.register(rawTool('hidden_extra', 'hidden'))
+  const { agent } = await createAgent(ctx, world, 'dsh-guard-v040')
   // H-A: a globally registered tool that another Agent restriction hides is
   // unavailable, not an expected-but-missing tool that breaks the session.
   agent.ctx.tools.restrict({ allow: toolsOf(ctx, agent).filter(name => name !== 'hidden_extra') })
@@ -94,7 +97,7 @@ try {
   assert.equal(after.filter(name => /^p6_extra_/.test(name)).length, 67)
   assert.equal(after.filter(name => /^mcp__poc\d__/.test(name)).length, 18)
   assert.equal(after.filter(name => /^p6_extra_/.test(name) && /_(002|005|008)$/.test(name)).length, 0)
-  assert.equal(after.length, 87, JSON.stringify(after.sort()))
+  assert.equal(after.length, 88, JSON.stringify(after.sort()))
 
   const allowed = await callTool(ctx, agent, 'p6_extra_000', { marker: 'allow' })
   assert.equal(allowed.isError, false, JSON.stringify(allowed.content))
@@ -111,6 +114,21 @@ try {
   assert.equal(hiddenCall.isError, true, 'a configured tool hidden by an Agent restriction must remain unavailable')
   const native = await callTool(ctx, agent, 'read', { file_path: 'allowed/data.txt' })
   assert.equal(native.isError, false, JSON.stringify(native.content))
+
+  // H-B: a pinned definition that disappears or is replaced only denies that
+  // tool; the native lease and trust status stay intact.
+  const pinnedAllowed = await callTool(ctx, agent, 'pinned_extra', { value: 'v1' })
+  assert.equal(pinnedAllowed.isError, false, JSON.stringify(pinnedAllowed.content))
+  disposePinned()
+  const afterDisappear = await routeRequest(routes, origin, '/dsh-session-guard/status', { id: agent.session.id }, { peer: peer() })
+  assert.equal(afterDisappear.body.state, 'trusted', JSON.stringify(afterDisappear.body))
+  assert.equal((await callTool(ctx, agent, 'read', { file_path: 'allowed/data.txt' })).isError, false)
+  assert.equal((await callTool(ctx, agent, 'pinned_extra', { value: 'gone' })).isError, true)
+  ctx.tools.register(rawTool('pinned_extra', 'v2'))
+  const afterReplace = await routeRequest(routes, origin, '/dsh-session-guard/status', { id: agent.session.id }, { peer: peer() })
+  assert.equal(afterReplace.body.state, 'trusted', JSON.stringify(afterReplace.body))
+  assert.equal((await callTool(ctx, agent, 'read', { file_path: 'allowed/data.txt' })).isError, false)
+  assert.equal((await callTool(ctx, agent, 'pinned_extra', { value: 'replaced' })).isError, true, 'a replaced pinned definition must be denied until a new activation')
 
   approval = 'allowed-once'
   const asked = await callTool(ctx, agent, 'p6_extra_001', { marker: 'ask' })
@@ -134,7 +152,7 @@ try {
   assert.equal(unchanged.body.state, 'trusted', JSON.stringify(unchanged.body))
   const afterLate = toolsOf(ctx, agent)
   assert.equal(afterLate.includes('mcp__late__echo'), false, 'late tool must remain outside the active pinned catalog')
-  assert.equal(afterLate.length, 87)
+  assert.equal(afterLate.length, 88)
   const nativeStillWorks = await callTool(ctx, agent, 'read', { file_path: 'allowed/data.txt' })
   assert.equal(nativeStillWorks.isError, false, JSON.stringify(nativeStillWorks.content))
   const lateBefore = await callTool(ctx, agent, 'mcp__late__echo', { text: 'before' })
@@ -149,9 +167,33 @@ try {
   assert.equal(nextLate.isError, false, JSON.stringify(nextLate.content))
   assert.match(nextLate.content?.[0]?.text ?? '', /P6_MCP_ECHO:late:after/)
   assert.equal(toolsOf(ctx, next).filter(name => /^mcp__late__/.test(name)).length, 2)
-  assert.equal(toolsOf(ctx, next).length, 89)
+  assert.equal(toolsOf(ctx, next).length, 90)
+
+  // Managed preset must fail closed on a shared policy that carries
+  // externalTools, without throwing into the host or disturbing ordinary Guard.
+  const teamPlugin = await import(pathToFileURL(join(process.cwd(), 'tests/p5/plugins/p5-team-test-service.mjs')).href)
+  fibers.push(await ctx.plugin(teamPlugin, {}))
+  const team = ctx.p5TestTeam
+  await team.ready
+  const managedId = randomUUID()
+  const managedCreated = await ctx.agents.create({
+    sessionId: managedId, agentOptions: { provider: 'poc', model: 'none' },
+    meta: { cwd: world.workspace, agentPreset: 'dsh-guard-managed-v040' },
+    async setup(scope, managedAgent) {
+      const result = await team.bind(managedAgent, { generation: 1, allowedTools: ['team_status'], teamId: 'team-external', memberId: 'member-external', role: 'member', instanceId: 'instance-external' })
+      assert.equal(result.ok, true, JSON.stringify(result))
+    },
+  })
+  const root = ctx.workspaceRegistry.list().find(item => item.path === world.workspace)
+  assert.ok(root)
+  await root.attachSession(managedId)
+  const managedStatus = await routeRequest(routes, origin, '/dsh-session-guard/status', { id: managedId }, { peer: peer() })
+  assert.equal(managedStatus.body.state, 'paused', JSON.stringify(managedStatus.body))
+  assert.match(managedStatus.body.reason ?? '', /external tools are not supported by the managed Guard preset/)
+  const ordinaryStatus = await routeRequest(routes, origin, '/dsh-session-guard/status', { id: agent.session.id }, { peer: peer() })
+  assert.equal(ordinaryStatus.body.state, 'trusted', JSON.stringify(ordinaryStatus.body))
   await late.dispose()
-  console.log('PASS external plugin/MCP allow/ask/deny, partial MCP startup, native continuity and per-activation opaque re-confirmation')
+  console.log('PASS external plugin/MCP allow/ask/deny, partial MCP startup, native continuity, per-activation opaque re-confirmation and managed fail-closed')
 } finally {
   for (const fiber of fibers.reverse()) {
     try { await fiber.dispose() } catch {}

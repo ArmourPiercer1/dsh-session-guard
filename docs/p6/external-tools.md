@@ -34,7 +34,7 @@ externalTools:
 
 ## 验证
 
-- 真宿主 `tests/p6/external-policy.mjs`（P4 workspace 固定 DSH 0.3.0-rc.1 宿主 CI job 追加执行，Node 24.22.3）：100 个测试插件工具按 allow/ask/deny 分配；10 个真实 MCP/stdio 服务中 9 个启动（18 工具）、1 个启动失败不拖垮宿主；验证 87 个信任后可见工具、allow、真实 `ctx.approval` 允许/拒绝的 ask、deny、不可用工具、H-A 隐藏全局工具不拖垮会话、晚挂载后旧激活仍 `trusted` 且 native `read` 继续工作、晚到工具在新的激活需要 `needs-review` 确认后才可用；含 100 工具热调用 p95 阈值。
+- 真宿主 `tests/p6/external-policy.mjs`（P4 workspace 固定 DSH 0.3.0-rc.1 宿主 CI job 追加执行，Node 24.22.3）：100 个测试插件工具按 allow/ask/deny 分配；10 个真实 MCP/stdio 服务中 9 个启动（18 工具）、1 个启动失败不拖垮宿主；验证 88 个信任后可见工具、allow、测试替身 `ctx.approval.request` 的 allow/reject 网关契约（不是真实宿主审批卡）、deny、不可用工具、H-A 隐藏全局工具不拖垮会话、pinned 定义消失/被替换只拒绝该工具且 native 和新激活确认后的状态正确、晚挂载后旧激活仍 `trusted` 且 native `read` 继续工作、新激活需要 `needs-review` 确认后才发布晚到工具、managed 预设对含 externalTools 策略暂停且不影响普通会话；含 100 工具热调用 p95 阈值。
 - `p1:unit` 13；P1 Firefox 78；P4/H-1 reload、P5 managed、P2 service、外部 PoC 本地回归通过。
 - 设计输入：`.artifacts/research/review-current-architecture.md`、`docs/p6/external-tools-poc.md`；本 PR 不包含技能或 managed 外部工具。
 

@@ -15,7 +15,7 @@ skills:
 
 技能名使用 DSH kebab-case 规则（`[a-z0-9]+(?:-[a-z0-9]+)*`，≤64 字符），模式为 `allow`、`ask` 或 `deny`。`skill` 仍保留在外部工具保留名下；`externalTools.skill` 继续在编译期拒绝。技能名和模式进入策略身份与预览 digest；技能文件内容和摘要不进入 trust。仅含 `skills` 的策略按普通 workspace trust 自动生效，不额外要求每激活确认；若同时含 `externalTools`，仍按外部工具的每激活确认规则。
 
-预审以“工作区技能”段落列出全部配置名称和模式；实际工具说明只列出 allow/ask 且当前可发现的技能及描述。未列出、deny、不可用或工作区外的技能不会出现在工具说明中，调用也被拒绝。
+预审以“工作区技能”段落列出全部配置名称和模式；实际工具说明只列出 allow/ask 且当前可发现的技能名称；allow 附描述，ask 只列名称与待批准标记。未列出、deny、不可用或工作区外的技能不会出现在工具说明中，调用也被拒绝。
 
 ## 工具与 provider
 
@@ -40,11 +40,10 @@ Guard preset 通过 `claimBuiltin`/`removeBuiltin` 认领 `guard-skills` 与 rea
 
 - 工具说明在激活时生成；运行中新增/改名技能不会更新当前模型可见列表，需新激活重新确认；已列技能的正文修改会直接加载新正文。
 - 没有单独的 `skill-catalog` 消息/客户端呈现；当前以工具说明承载可发现技能列表，且说明只在激活时生成（新技能/改名需新激活，正文修改即时读取；动态 pre-step 刷新仍待补）。
-- 没有跨工作区/跨会话矩阵、真实宿主技能审批卡、`exec.host` 技能支持和 100 external+10 MCP+10 skills 组合测试；这些按复核意见作为 P6 发布门禁。
-- 真实宿主技能审批卡（当前用 `ctx.approval.request` 测试桩验证 allow/reject 网关）、ask 频率限制、session-only trust 重载的 H-1 Medium、跨工作区/跨会话矩阵、100 external+10 MCP+10 skills 组合、文件删除/改名后的动态说明刷新仍待补齐；P4 H5/P5.2/P6 发布也未完成。
+- 真实宿主技能审批卡（当前用 `ctx.approval.request` 测试桩验证 allow/reject 网关）、ask 频率限制、session-only trust 重载的 H-1 Medium、跨工作区/跨会话矩阵、`exec.host` 技能支持、100 external+10 MCP+10 skills 组合、文件删除/改名后的动态说明刷新仍待补齐；这些按复核意见作为 P6 发布门禁。P4 H5/P5.2/P6 发布也未完成。
 
 ## 验证
 
 - 单元 `tests/p1/guard/external-tools.test.ts` 覆盖 `skills` 解析/模式/非法名称/上限/预览文本与名称模式 digest；`p1:unit` 14。
-- 真宿主 `tests/p6/skills.mjs` 在 P4 workspace job 中执行：10 个工作区技能按 allow/ask/deny 混合；工具说明只显示 allow/ask 可用技能及描述，恶意多行描述被折叠、ask 描述不提前出现；deny、未列出、disable-model（含 `yes`）、超大、工作区外 symlink、user root 技能和缺失技能均不显示且调用拒绝、不泄漏内容；allow 加载、ask 允许/拒绝、native `read` 连续、技能正文修改后加载新正文、替换为外部 symlink 后拒绝；Guard 卸载清理两个 builtin 并重载后继续加载技能；managed 含 skills 暂停且普通会话保持 trusted。
+- 真宿主 `tests/p6/skills.mjs` 在 P4 workspace job 中执行：10 个工作区技能按 allow/ask/deny 混合；工具说明只显示 allow/ask 可用技能（allow 描述折叠、ask 仅名称），恶意多行描述不伪造条目；deny、未列出、disable-model（含 `yes`）、超大、工作区外 symlink、user root 技能和缺失技能均不显示且调用拒绝、不泄漏内容；allow 加载、ask 允许/拒绝、native `read` 连续、技能正文修改后加载新正文、替换为外部 symlink 后拒绝、`list` 后换 symlink 的确定性竞态拒绝；工作目录被移动后仍读取已确认工作区技能；Guard 卸载清理两个 builtin 并重载后继续加载技能；managed 含 skills 暂停且普通会话保持 trusted。
 - 设计依据：`.artifacts/research/review-current-skills.md`。该复核要求不挂 stock tool-skill、限制 user/bundled 根与 symlink、把 own skill 纳入 manifest；本实现用 Guard 自有 provider 与工具满足这些约束。

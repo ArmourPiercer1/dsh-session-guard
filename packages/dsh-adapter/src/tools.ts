@@ -90,7 +90,6 @@ function skillServiceOf(ctx: Host): Host['skills'] | undefined {
 }
 type WorkingDirectoryView = Readonly<{
   host?: (session: unknown) => Readonly<{ cwd?: string; id?: string }> | undefined
-  ensure?: (agent: Agent, signal?: AbortSignal) => Promise<string>
 }>
 function workingDirectoryOf(ctx: Host): WorkingDirectoryView | undefined {
   if (typeof ctx.get !== 'function') return undefined
@@ -98,7 +97,7 @@ function workingDirectoryOf(ctx: Host): WorkingDirectoryView | undefined {
   return service !== null && typeof service === 'object' ? service as WorkingDirectoryView : undefined
 }
 function cleanSkillDescription(value: string): string {
-  return value.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)
+  return value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)
 }
 
 function thenable(value: unknown): value is PromiseLike<unknown> { return present(value) && typeof (value as { then?: unknown }).then === 'function' }
@@ -554,9 +553,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
         if (!present(live) || typeof live.list !== 'function' || typeof live.get !== 'function') throw new Error('guard skill service is unavailable')
         const working = workingDirectoryOf(ctx)
         if (working?.host?.(exec.agent.session) !== undefined) throw new Error('guard skill requires a local execution host')
-        const workspace = working !== undefined && typeof working.ensure === 'function'
-          ? await working.ensure(exec.agent, exec.signal)
-          : exec.agent.session.header.cwd
+        const workspace = exec.agent.session.header.cwd
         const lookup = { cwd: workspace, scope: exec.agent, signal: exec.signal }
         const listed = await live.list(lookup)
         const summaries = Array.isArray(listed) ? listed : []

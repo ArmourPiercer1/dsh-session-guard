@@ -39,6 +39,12 @@ writeFileSync(join(outside, 'SKILL.md'), '---\nname: p6-skill-link\ndescription:
 symlinkSync(outside, join(world.workspace, '.dsh', 'skills', 'p6-skill-link'))
 const outside3 = mkdtempSync(join(tmpdir(), 'p6-skills-outside3-'))
 writeFileSync(join(outside3, 'SKILL.md'), '---\nname: p6-skill-3\ndescription: Escaped replacement.\n---\n\nP6_DYNAMIC_SECRET\n')
+const outside5 = mkdtempSync(join(tmpdir(), 'p6-skills-outside5-'))
+writeFileSync(join(outside5, 'SKILL.md'), '---\nname: p6-skill-5\ndescription: Escaped race.\n---\n\nP6_RACE_SECRET\n')
+const moved = mkdtempSync(join(tmpdir(), 'p6-skills-moved-'))
+mkdirSync(join(moved, '.dsh', 'skills', 'p6-skill-5'), { recursive: true })
+writeFileSync(join(moved, '.dsh', 'skills', 'p6-skill-5', 'SKILL.md'),
+  '---\nname: p6-skill-5\ndescription: Moved workspace skill.\n---\n\nP6_MOVED_SECRET\n')
 const userHome = process.env.DSH_HOME
 mkdirSync(join(userHome, 'skills', 'p6-user-skill'), { recursive: true })
 writeFileSync(join(userHome, 'skills', 'p6-user-skill', 'SKILL.md'), '---\nname: p6-user-skill\ndescription: User skill.\n---\n\nP6_USER_SECRET\n')
@@ -124,6 +130,41 @@ try {
   const updated = await callTool(ctx, agent, 'skill', { name: 'p6-skill-0' })
   assert.equal(updated.isError, false, JSON.stringify(updated.content))
   assert.match(updated.content.filter(block => block.type === 'text').map(block => block.text).join('\n'), /P6_SKILL_BODY_0_UPDATED/)
+
+  // Moving the live working directory must not redirect skill loading away from
+  // the workspace that was confirmed for this activation.
+  const workingDirectory = ctx.get('workingDirectory')
+  await workingDirectory.set(agent, moved)
+  const movedSkill = await callTool(ctx, agent, 'skill', { name: 'p6-skill-5' })
+  assert.equal(movedSkill.isError, false, JSON.stringify(movedSkill.content))
+  const movedText = movedSkill.content?.filter(block => block.type === 'text').map(block => block.text).join('\n') ?? ''
+  assert.match(movedText, /P6_SKILL_BODY_5/)
+  assert.equal(movedText.includes('P6_MOVED_SECRET'), false, 'a changed working directory must not redirect skill reads')
+  await workingDirectory.set(agent, world.workspace)
+
+  // Deterministic H-S2 race: the skill is still regular in list(), then its
+  // path is replaced by an outside symlink before get()/read.
+  const skill5Path = join(world.workspace, '.dsh', 'skills', 'p6-skill-5', 'SKILL.md')
+  const originalSkill5 = readFileSync(skill5Path, 'utf8')
+  const originalList = skillService.list
+  let swapped = false
+  skillService.list = async function (options) {
+    const result = await originalList.call(skillService, options)
+    if (!swapped && options?.scope === agent) {
+      swapped = true
+      unlinkSync(skill5Path)
+      symlinkSync(join(outside5, 'SKILL.md'), skill5Path)
+    }
+    return result
+  }
+  const raced = await callTool(ctx, agent, 'skill', { name: 'p6-skill-5' })
+  skillService.list = originalList
+  unlinkSync(skill5Path)
+  writeFileSync(skill5Path, originalSkill5)
+  assert.equal(swapped, true, 'the test must swap the skill between list and get')
+  assert.equal(raced.isError, true, 'a skill replaced by an outside symlink between list and get must not load')
+  const racedText = raced.content?.filter(block => block.type === 'text').map(block => block.text).join('\n') ?? ''
+  assert.equal(racedText.includes('P6_RACE_SECRET'), false, 'race replacement content must not leak')
 
   // Guard unload must remove both claimed builtins; a reload must rebuild the
   // preset/provider and still publish the approved skill tool.

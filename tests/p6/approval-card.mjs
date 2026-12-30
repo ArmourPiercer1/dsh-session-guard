@@ -204,8 +204,9 @@ skills:
   const skillResults = logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'skill' && entry.isError === false)
   check('p6-card-skill-allowed-loads', skillResults.length > observerBeforeSkill && skillResults.some(entry => entry.text.includes('CARD_SKILL_BODY')), JSON.stringify(skillResults.slice(-1)))
 
-  // Skill reject: no new successful skill load.
+  // Skill reject: no new successful skill load, and an error result appears.
   const allowedSkillCount = skillResults.length
+  const skillErrorBefore = logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'skill' && entry.isError === true).length
   await send('P6-CARD-SKILL-REJECT')
   const skillReject = await nextCard()
   check('p6-card-skill-repeat-new-card', typeof skillCard.key === 'string' && typeof skillReject.key === 'string' && skillCard.key !== skillReject.key, JSON.stringify({ allow: skillCard.key, reject: skillReject.key }))
@@ -213,7 +214,9 @@ skills:
   await done('p6 card skill reject done')
   const rejectedSkillResults = logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'skill' && entry.isError === false)
   check('p6-card-skill-reject-does-not-load', rejectedSkillResults.length === allowedSkillCount, JSON.stringify(rejectedSkillResults.slice(allowedSkillCount)))
-  check('p6-card-skill-reject-error-no-body', logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'skill' && entry.isError === true).every(entry => !String(entry.text ?? '').includes('CARD_SKILL_BODY')))
+  const skillErrorsAfterReject = logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'skill' && entry.isError === true)
+  check('p6-card-skill-reject-error-present', skillErrorsAfterReject.length > skillErrorBefore, JSON.stringify(skillErrorsAfterReject))
+  check('p6-card-skill-reject-error-no-body', skillErrorsAfterReject.every(entry => !String(entry.text ?? '').includes('CARD_SKILL_BODY')))
   await wait(300)
   check('p6-card-skill-reject-card-dismissed', await page.locator('[data-approval-key]:visible').count() === 0)
 
@@ -232,16 +235,19 @@ skills:
   check('p6-card-cancel-no-execution', !logLines(markerLog).some(entry => entry.event === 'execute' && entry.marker === 'EXT_CANCEL'))
   writeFileSync(modePath, 'unavailable\n')
   const skillCountBeforeUnavailable = logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'skill' && entry.isError === false).length
+  const skillErrorBeforeUnavailable = logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'skill' && entry.isError === true).length
   await send('P6-CARD-UNAVAILABLE')
   await done('p6 card unavailable done')
   check('p6-card-unavailable-no-load', logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'skill' && entry.isError === false).length === skillCountBeforeUnavailable)
-  check('p6-card-unavailable-error-no-body', logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'skill' && entry.isError === true).every(entry => !String(entry.text ?? '').includes('CARD_SKILL_BODY')))
+  const skillErrorsAfterUnavailable = logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'skill' && entry.isError === true)
+  check('p6-card-unavailable-error-present', skillErrorsAfterUnavailable.length > skillErrorBeforeUnavailable, JSON.stringify(skillErrorsAfterUnavailable))
+  check('p6-card-unavailable-error-no-body', skillErrorsAfterUnavailable.every(entry => !String(entry.text ?? '').includes('CARD_SKILL_BODY')))
 
   // Control/bidi/long text is escaped in the human-facing approval summary.
   writeFileSync(modePath, 'pass\n')
   await send('P6-CARD-SAFE-TEXT')
   const safeCard = await nextCard()
-  check('p6-card-safe-text-escaped', safeCard.text.includes('[U+202E]') && safeCard.text.includes('\\n') && !safeCard.text.includes('\u202e'), safeCard.text)
+  check('p6-card-safe-bidi-escaped', safeCard.text.includes('[U+202E]') && !safeCard.text.includes('\u202e'), safeCard.text)
   await safeCard.card.getByRole('button', { name: /^(Reject|拒绝)$/i }).click()
   await done('p6 card safe text done')
   check('p6-card-safe-text-no-execution', !logLines(markerLog).some(entry => entry.event === 'execute' && typeof entry.marker === 'string' && entry.marker.includes('P6_SAFE')))
@@ -270,7 +276,7 @@ skills:
   const reportPath = join(EVIDENCE, 'report.json')
   const writeReport = () => { let text = JSON.stringify(report, null, 2) + '\n'; if (launchToken !== '') text = text.split(launchToken).join('<redacted>'); writeFileSync(reportPath, text) }
   writeReport()
-  const textFiles = readdirSync(EVIDENCE).filter(name => /\.(log|json|txt|html|md|ya?ml)$/.test(name))
+  const textFiles = readdirSync(EVIDENCE).filter(name => /\.(log|jsonl?|txt|html|md|ya?ml)$/.test(name))
   const leaked = launchToken !== '' && textFiles.some(name => { try { return readFileSync(join(EVIDENCE, name), 'utf8').includes(launchToken) } catch { return false } })
   check('p6-card-token-not-persisted', leaked === false, textFiles.join(', '))
   report.ok = !failed; writeReport()

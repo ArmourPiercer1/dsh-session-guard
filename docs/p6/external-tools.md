@@ -41,8 +41,8 @@ externalTools:
 ## 明确未做
 
 - 工作区技能已由 [skills.md](skills.md) 独立接入；本外部工具段仍不包含技能，`skill` 名称保留给 Guard 自有技能工具。
-- ask 频率限制、按 server/工具的秒级限流与 MCP ask 真实审批卡；外部工具总数/每 MCP server 上限已实现并有单元断言。
-- `exec.host` 目标宿主调用的完整 Guard 语义、真实人类审批卡片中的外部工具专用展示、MCP 重连/服务状态订阅。
+- ask 频率限制、按 server/工具的秒级限流、MCP ask 真实审批卡与更细的外部工具效果展示；外部工具总数/每 MCP server 上限已实现并有单元断言。
+- `exec.host` 目标宿主调用的完整 Guard 语义、更细的外部工具效果展示、MCP 重连/服务状态订阅。
 - 受管 Team 预设的外部工具能力；该预设暂时拒绝 `externalTools`。
 
 ## 设计裁决（2026-12-31）

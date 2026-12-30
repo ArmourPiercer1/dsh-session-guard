@@ -11,16 +11,16 @@
 - 工作区 `.dsh/skills/card-skill` 与 `card-skill-deny` 的正文为测试标记；`card_ask` 类工具在批准后把 marker 写入测试日志，用来证明审批前未执行。
 - Web profile 挂测试用卡片/观察插件、P0 脚本模型和 P2 审批回答者（mode=pass 时让真实 Web 卡片接手，用于记录请求并测试 pass-through）。
 
-## 34 项断言
+## 36 项断言
 
 - 真实 Guard UI 的“受限会话/Review permissions/Save to workspace and enable”确认成功后，审批卡出现。
 - 外部工具卡显示工具名 `card_ask` 与 marker；**点击前**工具日志无 `EXT_ALLOW` 执行记录；点击 `Allow once` 后执行并记录。
-- 第二次外部调用出现新的 `data-approval-key`（`approval:1` → `approval:2`），不重用一次批准，并再次可执行。
+- 第二次外部调用出现新的 `data-approval-key`（新的审批 key），不重用一次批准，并再次可执行。
 - 点击 `Reject` 的调用不执行；marker 日志无对应记录。
-- 技能卡只显示 `card-skill`/“workspace skill”，不显示技能正文或描述；点击前观察日志没有任何成功技能结果或正文，点击 `Allow once` 后才出现 `CARD_SKILL_BODY`；Reject 后不产生新的成功加载，错误结果也不夹带正文；技能 Reject 卡使用新的 approval key（`approval:4`→`approval:5`）。
+- 技能卡只显示 `card-skill`/“workspace skill”，不显示技能正文或描述；点击前观察日志没有任何成功技能结果或正文，点击 `Allow once` 后才出现 `CARD_SKILL_BODY`；Reject 后不产生新的成功加载，错误结果也不夹带正文；技能 Reject 卡使用新的 approval key。
 - deny 的外部调用不出现审批卡、不触发审批请求、不执行。
 - 审批回答者 `cancel`/`unavailable` 模式下，外部/技能调用失败且不执行/不加载（以宿主取消/通道不可用验证，不声称卡片有 Cancel 按钮）。
-- 含 U+202E 的 marker 在卡片中显示为 `[U+202E]`、不显示原始 bidi 控制字符，点击 Reject 不执行。JSON 参数中的 `\\n` 不作为 sanitizer 换行证据；真实换行/控制字符/截断由 `sanitizeApprovalText` 单元测试和长 marker 卡测试覆盖。
+- 含 U+202E 的 marker 在卡片中显示为 `[U+202E]`、不显示原始 bidi 控制字符，点击 Reject 不执行。卡片断言命名为 bidi 转义；真实换行/控制字符/截断由 `sanitizeApprovalText` 单元测试和长 marker 卡测试覆盖。
 - 超长 marker 的摘要出现 `[truncated; N chars total]`，点击 Reject 不执行；`sanitizeApprovalText` 单元测试单独覆盖真实换行/控制字符/截断，避免把 JSON 转义误当 sanitizer 证据。
 - 外部审批请求日志的 `reason` 含 `external tool card_ask`、`displayReason.en` 含 `not effect-analyzed`；卡文本同时断言工具名、参数与“外部工具/不分析”语义。
 - 成功决策后旧卡不可见；下一张卡使用新的 `data-approval-key`。

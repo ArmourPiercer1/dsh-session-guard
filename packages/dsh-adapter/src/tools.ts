@@ -192,11 +192,10 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     let timedOut = false
     const timer = setTimeout(() => { timedOut = true; controller.abort() }, APPROVAL_WINDOW_MS)
     const signal = exec.signal === undefined ? controller.signal : AbortSignal.any([exec.signal, controller.signal])
-    const advisory = officerAdvisory === undefined ? undefined : `${officerAdvisory.decision}${officerAdvisory.reason === undefined ? '' : ' — ' + officerAdvisory.reason}`
-      .replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 600)
+    const advisory = officerAdvisory === undefined ? undefined : `${officerAdvisory.decision}`.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 600)
     const displayReason = advisory === undefined ? need.displayReason : Object.freeze({
-      en: need.displayReason.en + '\nOfficer recommendation (advisory, untrusted): ' + advisory,
-      zh: need.displayReason.zh + '\nOfficer 建议（仅供参考、不可信）：' + advisory,
+      en: need.displayReason.en + '\nOfficer recommendation (advisory, untrusted): ' + advisory + '. Details are in the Officer panel; verify independently.',
+      zh: need.displayReason.zh + '\nOfficer 建议（仅供参考、不可信）：' + advisory + '。详情见 Officer 面板；请独立核对。',
     })
     let outcome: 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable' = 'unavailable'
     try {
@@ -209,6 +208,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     const at = Date.now()
     if (outcome === 'allowed-once' && !timedOut && at < now + APPROVAL_WINDOW_MS) {
       if (!validLease(exec.agent, lease)) {
+        approvals.decide(id, 'cancel', at, 'host')
         reportOfficer('denied')
         return { kind: 'deny', reason: 'guard session is no longer active' }
       }

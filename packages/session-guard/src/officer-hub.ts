@@ -56,6 +56,7 @@ type Job = {
   startedAt: number; finishedAt?: number; decision?: OfficerDecision; error?: string; settledBy?: 'officer' | 'user' | 'system'; ask?: OfficerAskEnvelope; approval?: 'allowed' | 'denied' | 'fallback' | 'apply-failed' | 'expired' | 'cancelled'; execution?: 'executed' | 'failed'
 }
 const ASK_TIMEOUT_MS = 60_000
+const MAX_ASK_TIMEOUT_MS = 120_000
 const MAX_JOBS = 256
 function record(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) }
 function clean(value: string): string { return value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim() }
@@ -167,7 +168,7 @@ export function createOfficerHub(service: OfficerService, rawConfig: unknown): O
         id, title, summary, checkItems: delegate.checkItems, allowedPaths: delegate.allowedPaths,
         ...(delegate.skills.length === 0 ? {} : { skills: delegate.skills }),
       }
-      const decision = await service.review(input.agent, request, { timeoutMs: delegate.timeoutMs ?? ASK_TIMEOUT_MS, ...(input.signal === undefined ? {} : { signal: input.signal }) })
+      const decision = await service.review(input.agent, request, { timeoutMs: Math.min(delegate.timeoutMs ?? ASK_TIMEOUT_MS, MAX_ASK_TIMEOUT_MS), ...(input.signal === undefined ? {} : { signal: input.signal }) })
       settle(job, decision)
       return Object.freeze({ decision: decision.decision, reason: decision.reason })
     } catch (error) { fail(job, error); return undefined }

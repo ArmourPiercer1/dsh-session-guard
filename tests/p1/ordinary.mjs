@@ -315,7 +315,7 @@ tools:
   const autoApprovalCard = page.locator('[data-approval-key]').first()
   await autoApprovalCard.waitFor({ state: 'visible', timeout: 45_000 })
   const autoApprovalText = await autoApprovalCard.innerText()
-  check('p1-auto-ask-host-card', /Officer recommendation|Officer 建议/.test(autoApprovalText) && /P1 auto officer approved/.test(autoApprovalText), autoApprovalText.slice(0, 600))
+  check('p1-auto-ask-host-card', /Officer recommendation|Officer 建议/.test(autoApprovalText) && /approve/.test(autoApprovalText) && /verify independently|独立核对/.test(autoApprovalText), autoApprovalText.slice(0, 600))
   await autoApprovalCard.getByRole('button', { name: /Allow once|允许一次/i }).click()
   await page.getByText('P1 guard done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })
   await wait(500)

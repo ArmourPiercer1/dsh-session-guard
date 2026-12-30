@@ -514,7 +514,7 @@ export function apply(ctx: Lifecycle, pluginConfig?: unknown) {
     if (typeof provide !== 'function') throw new Error('session guard service cannot be provided')
     provide.call(ctx, 'sessionGuard', created.service)
     if (createdOfficer !== undefined) provide.call(ctx, 'guardOfficer', createdOfficer.service)
-    registerGuardRoutes(host as unknown as GuardWebHost, activation)
+    registerGuardRoutes(host as unknown as GuardWebHost, activation, createdOfficer?.service)
   }
 }
 
@@ -534,6 +534,9 @@ export function guardClient(load: (id: string) => unknown): {
   type EditorCandidate = CandidateReply & { content: string; baseline: string }
   type SaveOutcome = 'saved' | 'stale' | 'invalid' | 'unavailable'
   type SaveReply = { outcome: SaveOutcome; reason?: string | undefined }
+  type OfficerDecisionView = { decision: 'approve' | 'reject' | 'escalate'; reason: string; evidence: readonly string[]; uncertainties: readonly string[] }
+  type OfficerEntry = { id: string; title: string; state: 'running' | 'done' | 'error'; startedAt: number; decision?: OfficerDecisionView; error?: string }
+  type OfficerReply = { entries: readonly OfficerEntry[] }
   type ReactApi = { createElement: (type: unknown, props?: Record<string, unknown> | null, ...children: unknown[]) => unknown; useEffect: (effect: () => void | (() => void), deps: readonly unknown[]) => void; useState: <T>(initial: T | (() => T)) => [T, (next: T | ((prev: T) => T)) => void]; useRef: <T>(initial: T) => { current: T } }
   const { createElement: h, useEffect, useRef, useState } = load('react') as ReactApi
   const POLICY_PATH = '.dsh-guard/policy.yaml'
@@ -601,6 +604,32 @@ export function guardClient(load: (id: string) => unknown): {
     if (outcome !== 'saved' && outcome !== 'stale' && outcome !== 'invalid' && outcome !== 'unavailable') return null
     return { outcome, ...(typeof value.reason === 'string' && value.reason ? { reason: value.reason } : {}) }
   }
+  function parseOfficerState(value: unknown, id: string): OfficerReply | null {
+    if (!isRecord(value) || value.id !== id || value.outcome !== 'officer' || !Array.isArray(value.entries)) return null
+    const entries: OfficerEntry[] = []
+    for (const raw of value.entries) {
+      if (!isRecord(raw) || typeof raw.id !== 'string' || raw.id.length === 0 || typeof raw.title !== 'string' ||
+          (raw.state !== 'running' && raw.state !== 'done' && raw.state !== 'error') ||
+          typeof raw.startedAt !== 'number' || !Number.isFinite(raw.startedAt)) return null
+      const entry: OfficerEntry = { id: raw.id, title: raw.title, state: raw.state, startedAt: raw.startedAt }
+      if (raw.error !== undefined) { if (typeof raw.error !== 'string') return null; entry.error = raw.error }
+      if (raw.decision !== undefined) {
+        const decision = raw.decision
+        if (!isRecord(decision) || (decision.decision !== 'approve' && decision.decision !== 'reject' && decision.decision !== 'escalate') ||
+            typeof decision.reason !== 'string' || !Array.isArray(decision.evidence) || !decision.evidence.every(item => typeof item === 'string') ||
+            !Array.isArray(decision.uncertainties) || !decision.uncertainties.every(item => typeof item === 'string')) return null
+        entry.decision = { decision: decision.decision, reason: decision.reason, evidence: [...decision.evidence] as string[], uncertainties: [...decision.uncertainties] as string[] }
+      }
+      entries.push(entry)
+    }
+    return { entries }
+  }
+  function splitLines(value: string): string[] {
+    return value.split(/\r?\n/).map(item => item.trim()).filter(item => item.length > 0)
+  }
+  function splitSkills(value: string): string[] {
+    return value.split(',').map(item => item.trim()).filter(item => item.length > 0)
+  }
   function diffPolicy(before: string, after: string): readonly Readonly<{ sign: string; text: string }>[] {
     const a = before.split('\n'), b = after.split('\n'), rows = a.length, cols = b.length
     if (rows * cols > 250_000) {
@@ -660,6 +689,8 @@ export function guardClient(load: (id: string) => unknown): {
     templateNote: { ...box, opacity: 0.68, overflowWrap: 'anywhere' },
     actions: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }, hidden: { display: 'none' },
     editor: { ...box, width: '100%', minHeight: '9rem', margin: 0, padding: '8px', resize: 'vertical', whiteSpace: 'pre', overflow: 'auto', fontFamily: mono, fontSize: '11.5px', lineHeight: 1.5, border, borderRadius: '5px', background: 'transparent', color: 'inherit' },
+    input: { ...box, width: '100%', minHeight: '26px', padding: '3px 6px', border, borderRadius: '5px', background: 'transparent', color: 'inherit', fontFamily: mono, fontSize: '11.5px' },
+    textareaShort: { ...box, width: '100%', minHeight: '3.6rem', margin: 0, padding: '5px 6px', resize: 'vertical', whiteSpace: 'pre', overflow: 'auto', fontFamily: mono, fontSize: '11.5px', lineHeight: 1.5, border, borderRadius: '5px', background: 'transparent', color: 'inherit' },
   }
   function Panel({ sessionId }: { sessionId?: string }): unknown {
     const id = typeof sessionId === 'string' ? sessionId : ''
@@ -673,7 +704,7 @@ export function guardClient(load: (id: string) => unknown): {
       setupHow: '可在上方点击「编辑权限策略」在面板中创建或修改，也可在受限会话之外使用外部编辑器修正。本页会自动刷新。',
       templateNote: '下例仅允许读取 src 目录。', templateLabel: '最小权限模板',
       edit: '编辑权限策略', editTitle: '编辑权限策略', createPolicy: '创建初始策略', editHelp: '修改后先预览生效权限；保存需明确确认，保存后仍需重新信任。', previewChanges: '预览更改', previewingEditor: '正在预览…', savePolicy: '保存策略', savingPolicy: '正在保存…', cancelEdit: '取消编辑', changes: '更改',
-      policySaved: '策略已保存，请重新查看并确认权限。', policyStale: '策略文件已变化，请重新加载。', policySaveInvalid: '保存确认已失效，请重新预览。', policyLoadError: '无法读取策略文件。', policyCandidateError: '无法预览候选策略。', policyInvalid: '候选策略无效', policyUnavailable: '当前无法读取或写入策略。', policySaveError: '保存失败，请重试。', diff: '策略差异', workspaceScope: '保存会写入工作区策略，并影响本工作区的 Guard 会话（当前为共享工作区信任；仅本会话作用域尚未实现）：', gestureError: '浏览器未确认用户手势，请直接点击按钮重试。',
+      policySaved: '策略已保存，请重新查看并确认权限。', policyStale: '策略文件已变化，请重新加载。', policySaveInvalid: '保存确认已失效，请重新预览。', policyLoadError: '无法读取策略文件。', policyCandidateError: '无法预览候选策略。', policyInvalid: '候选策略无效', policyUnavailable: '当前无法读取或写入策略。', policySaveError: '保存失败，请重试。', diff: '策略差异', officerTitle: 'Officer 审查', askOfficer: '交给 Officer 审查', officerTitleLabel: '审查标题', officerChecksLabel: '检查项（每行一项）', officerPathsLabel: '允许读取的路径（每行一项）', officerSkillsLabel: '允许技能（逗号分隔）', officerStart: '开始审查', officerCancelForm: '取消', officerReviewing: '审查中…', officerApproved: '已批准', officerRejected: '已拒绝', officerEscalated: '交还用户', officerFailed: '审查失败', officerApprove: '批准', officerReject: '拒绝', officerHandoff: '交还用户', officerCancelReview: '撤回审查', officerEvidence: '证据：', officerUncertainties: '不确定项：', officerError: 'Officer 不可用。', officerStartError: '无法开始审查。', officerTitleRequired: '请填写审查标题。', officerActiveError: '已有审查进行中。', officerClear: '清除结果', workspaceScope: '保存会写入工作区策略，并影响本工作区的 Guard 会话（当前为共享工作区信任；仅本会话作用域尚未实现）：', gestureError: '浏览器未确认用户手势，请直接点击按钮重试。',
     } : {
       title: 'Session permissions', review: 'Review permissions', change: 'Change permissions', reviewing: 'Reviewing…', confirming: 'Confirming…', confirm: 'Confirm enable', reload: 'Reload changes', cancel: 'Cancel',
       frame: 'Permission confirmation result', preview: 'Permission change preview', paused: 'Paused', trusted: 'Trusted', needs: 'Needs review', changed: 'Changed', digest: 'SHA-256 ', previous: 'Previous SHA-256 ',
@@ -683,13 +714,15 @@ export function guardClient(load: (id: string) => unknown): {
       setupHow: 'Use "Edit policy" above to create or edit the policy from this panel, or edit it outside this restricted session. This page checks for changes automatically.',
       templateNote: 'This example allows reads under src only.', templateLabel: 'Minimal policy template',
       edit: 'Edit policy', editTitle: 'Edit policy', createPolicy: 'Create initial policy', editHelp: 'Preview the effective permissions before saving; saving is explicitly confirmed and still requires a fresh trust confirmation afterwards.', previewChanges: 'Preview changes', previewingEditor: 'Previewing…', savePolicy: 'Save policy', savingPolicy: 'Saving…', cancelEdit: 'Cancel editing', changes: 'Changes',
-      policySaved: 'Policy saved. Review and confirm permissions again.', policyStale: 'The policy file changed. Reload and review again.', policySaveInvalid: 'The save confirmation expired or is invalid. Preview again.', policyLoadError: 'Could not read the policy file.', policyCandidateError: 'Could not preview the candidate policy.', policyInvalid: 'Invalid candidate policy', policyUnavailable: 'The policy cannot be read or written right now.', policySaveError: 'Save failed. Try again.', diff: 'Policy diff', workspaceScope: 'Saving writes the workspace policy and affects Guard sessions in this workspace (shared workspace trust; per-session scope is not implemented):', gestureError: 'The browser did not confirm a user gesture. Click the button directly and try again.',
+      policySaved: 'Policy saved. Review and confirm permissions again.', policyStale: 'The policy file changed. Reload and review again.', policySaveInvalid: 'The save confirmation expired or is invalid. Preview again.', policyLoadError: 'Could not read the policy file.', policyCandidateError: 'Could not preview the candidate policy.', policyInvalid: 'Invalid candidate policy', policyUnavailable: 'The policy cannot be read or written right now.', policySaveError: 'Save failed. Try again.', diff: 'Policy diff', officerTitle: 'Officer review', askOfficer: 'Ask Officer', officerTitleLabel: 'Review title', officerChecksLabel: 'Check items (one per line)', officerPathsLabel: 'Allowed paths (one per line)', officerSkillsLabel: 'Allowed skills (comma-separated)', officerStart: 'Start review', officerCancelForm: 'Cancel', officerReviewing: 'Reviewing…', officerApproved: 'Approved', officerRejected: 'Rejected', officerEscalated: 'Returned to user', officerFailed: 'Review failed', officerApprove: 'Approve', officerReject: 'Reject', officerHandoff: 'Hand to me', officerCancelReview: 'Cancel review', officerEvidence: 'Evidence: ', officerUncertainties: 'Uncertainties: ', officerError: 'Officer is unavailable.', officerStartError: 'Could not start the review.', officerTitleRequired: 'Enter a review title.', officerActiveError: 'A review is already in progress.', officerClear: 'Clear results', workspaceScope: 'Saving writes the workspace policy and affects Guard sessions in this workspace (shared workspace trust; per-session scope is not implemented):', gestureError: 'The browser did not confirm a user gesture. Click the button directly and try again.',
     }
     const [status, setStatus] = useState<StatusReply | null>(null), [preview, setPreview] = useState<ActivePreview | null>(null), [details, setDetails] = useState<DetailsReply | null>(null), [detailsError, setDetailsError] = useState(false)
     const [notice, setNotice] = useState<string | null>(null), [reviewing, setReviewing] = useState(false), [submitting, setSubmitting] = useState(false)
     const [editor, setEditor] = useState<{ content: string; baseline: string; exists: boolean; expectedDigest: string; affectedSessions: readonly string[] } | null>(null)
     const [candidate, setCandidate] = useState<EditorCandidate | null>(null)
     const [editorBusy, setEditorBusy] = useState(false), [editorError, setEditorError] = useState<string | null>(null), [saving, setSaving] = useState(false)
+    const [officer, setOfficer] = useState<OfficerReply | null>(null), [officerBusy, setOfficerBusy] = useState(false), [officerError, setOfficerError] = useState<string | null>(null)
+    const [officerForm, setOfficerForm] = useState<{ title: string; checkItems: string; allowedPaths: string; skills: string } | null>(null)
     const [frameName] = useState<string>(() => 'dsh-guard-result-' + (++sequence))
     const frameRef = useRef<HTMLIFrameElement | null>(null), pending = useRef<{ kind: 'commit' | 'save'; id: string; frame: HTMLIFrameElement } | null>(null)
     const frameTimer = useRef<ReturnType<typeof setTimeout> | null>(null), sessionRef = useRef<string>(id)
@@ -700,7 +733,7 @@ export function guardClient(load: (id: string) => unknown): {
     const stateText: Record<StatusState, string> = { hidden: '', paused: t.paused, trusted: t.trusted, 'needs-review': t.needs, changed: t.changed }
     const commitText: Record<CommitOutcome, string> = { enabled: t.enabled, reloaded: t.reloaded, cancelled: t.cancelled, changed: t.cChanged, expired: t.expired, invalid: t.invalid }
     useEffect(() => {
-      clearPreview(); pending.current = null; lastState.current = null; setStatus(null); setNotice(null); setSubmitting(false); setEditor(null); setCandidate(null); setEditorError(null); setSaving(false); setEditorBusy(false)
+      clearPreview(); pending.current = null; lastState.current = null; setStatus(null); setNotice(null); setSubmitting(false); setEditor(null); setCandidate(null); setEditorError(null); setSaving(false); setEditorBusy(false); setOfficer(null); setOfficerBusy(false); setOfficerError(null); setOfficerForm(null)
       if (!id) return
       let alive = true, timer: ReturnType<typeof setTimeout> | undefined; const controller = new AbortController()
       async function poll(): Promise<void> {
@@ -738,6 +771,19 @@ export function guardClient(load: (id: string) => unknown): {
       timer = setInterval(load, 5000)
       return () => { controller.abort(); if (timer !== undefined) clearInterval(timer) }
     }, [id, status?.id, status?.state])
+    useEffect(() => {
+      if (!id || status?.id !== id || status.state === 'hidden') { setOfficer(null); return }
+      let alive = true, timer: ReturnType<typeof setInterval> | undefined
+      const controller = new AbortController()
+      const load = (): void => {
+        void request('/dsh-session-guard/officer/state', [['id', id]], controller.signal)
+          .then(value => { if (alive) setOfficer(parseOfficerState(value, id)) })
+          .catch(() => { if (alive) setOfficer(null) })
+      }
+      load()
+      timer = setInterval(load, 2000)
+      return () => { alive = false; controller.abort(); if (timer !== undefined) clearInterval(timer) }
+    }, [id, status?.id, status?.state])
     async function review(): Promise<void> {
       if (!id || !status || status.id !== id || reviewing || submitting) return
       previewAbort.current?.abort(); const controller = new AbortController(); previewAbort.current = controller; setReviewing(true); setNotice(null); setPreview(null)
@@ -764,6 +810,41 @@ export function guardClient(load: (id: string) => unknown): {
       const fields: [string, string][] = [['id', id], ['challenge', preview.challenge], ['action', action]]
       for (const [name, value] of fields) { const input = document.createElement('input'); input.type = 'hidden'; input.name = name; input.value = value; form.append(input) }
       try { document.body.append(form); form.submit() } catch { pending.current = null; clearFrameTimer(); setSubmitting(false); setNotice(t.commitError) } finally { form.remove() }
+    }
+    async function startOfficerReview(): Promise<void> {
+      if (!id || officerForm === null || officerBusy) return
+      const title = officerForm.title.trim()
+      if (title.length === 0) { setOfficerError(t.officerTitleRequired); return }
+      setOfficerBusy(true); setOfficerError(null)
+      const requestValue = {
+        title, checkItems: splitLines(officerForm.checkItems), allowedPaths: splitLines(officerForm.allowedPaths), skills: splitSkills(officerForm.skills),
+      }
+      try {
+        const value = await request('/dsh-session-guard/officer/start', [['id', id], ['request', JSON.stringify(requestValue)]], new AbortController().signal)
+        if (isRecord(value) && value.outcome === 'started') { setOfficerForm(null); setOfficerError(null) }
+        else if (isRecord(value) && value.outcome === 'busy') setOfficerError(t.officerActiveError)
+        else if (isRecord(value) && value.outcome === 'unavailable') setOfficerError(t.officerError + (typeof value.reason === 'string' && value.reason ? ' ' + value.reason : ''))
+        else setOfficerError(t.officerStartError + (isRecord(value) && typeof value.reason === 'string' && value.reason ? ' ' + value.reason : ''))
+      } catch { setOfficerError(t.officerStartError) }
+      finally { setOfficerBusy(false) }
+    }
+    async function officerAction(path: string, reviewId: string, decision?: 'approve' | 'reject' | 'escalate'): Promise<void> {
+      if (!id || officerBusy) return
+      setOfficerBusy(true); setOfficerError(null)
+      const fields: [string, string][] = [['id', id], ['reviewId', reviewId]]
+      if (decision !== undefined) fields.push(['decision', decision])
+      try {
+        const value = await request(path, fields, new AbortController().signal)
+        const ok = path.endsWith('/cancel') ? isRecord(value) && value.outcome === 'cancelled' && value.cancelled === true
+          : isRecord(value) && value.outcome === 'taken' && value.taken === true
+        if (!ok) setOfficerError(t.officerStartError)
+      } catch { setOfficerError(t.officerStartError) }
+      finally { setOfficerBusy(false) }
+    }
+    function officerStateLabel(entry: OfficerEntry): string {
+      if (entry.state === 'running') return t.officerReviewing
+      if (entry.state === 'error') return t.officerFailed
+      return entry.decision?.decision === 'approve' ? t.officerApproved : entry.decision?.decision === 'reject' ? t.officerRejected : t.officerEscalated
     }
     async function openEditor(): Promise<void> {
       if (!id || editorBusy || saving || submitting || reviewing) return
@@ -893,6 +974,43 @@ export function guardClient(load: (id: string) => unknown): {
         h('div', { style: css.title }, t.effective),
         h('div', { style: css.mono }, t.revision + String(details.trustRevision)),
         h('pre', { style: css.pre, tabIndex: 0, 'aria-label': t.effective }, details.preview),
+      ) : null,
+      visible && officer !== null && editor === null ? h('div', { style: css.panel, 'aria-label': t.officerTitle },
+        h('div', { style: css.title }, t.officerTitle),
+        officer.entries.map(entry => h('div', { key: entry.id, style: css.panel, role: 'group', 'aria-label': entry.title + ' ' + officerStateLabel(entry) },
+          h('div', { style: css.title }, entry.title),
+          h('div', { style: css.muted }, officerStateLabel(entry)),
+          entry.state === 'running' ? h('div', { style: css.actions },
+            button(t.officerApprove, () => { void officerAction('/dsh-session-guard/officer/takeover', entry.id, 'approve') }, officerBusy || editorBusy || saving || submitting),
+            button(t.officerReject, () => { void officerAction('/dsh-session-guard/officer/takeover', entry.id, 'reject') }, officerBusy || editorBusy || saving || submitting),
+            button(t.officerHandoff, () => { void officerAction('/dsh-session-guard/officer/takeover', entry.id, 'escalate') }, officerBusy || editorBusy || saving || submitting),
+            button(t.officerCancelReview, () => { void officerAction('/dsh-session-guard/officer/cancel', entry.id) }, officerBusy || editorBusy || saving || submitting),
+          ) : null,
+          entry.state === 'done' && entry.decision ? h('div', { style: css.panel },
+            h('div', { style: css.muted }, entry.decision.reason),
+            entry.decision.evidence.length > 0 ? h('div', { style: css.mono }, t.officerEvidence + entry.decision.evidence.join(', ')) : null,
+            entry.decision.uncertainties.length > 0 ? h('div', { style: css.mono }, t.officerUncertainties + entry.decision.uncertainties.join(', ')) : null,
+          ) : null,
+          entry.state === 'error' ? h('div', { style: css.notice }, entry.error ?? t.officerFailed) : null,
+        )),
+        visible && officerError ? h('div', { role: 'status', style: css.notice }, officerError) : null,
+        officerForm ? h('div', { style: css.panel },
+          h('input', { style: css.input, type: 'text', value: officerForm.title, 'aria-label': t.officerTitleLabel, spellCheck: false,
+            onChange: (event: { target?: { value?: string } }) => setOfficerForm(current => current === null ? current : { ...current, title: event.target?.value ?? '' }) }),
+          h('textarea', { style: css.textareaShort, rows: 3, value: officerForm.checkItems, 'aria-label': t.officerChecksLabel, spellCheck: false,
+            onChange: (event: { target?: { value?: string } }) => setOfficerForm(current => current === null ? current : { ...current, checkItems: event.target?.value ?? '' }) }),
+          h('textarea', { style: css.textareaShort, rows: 3, value: officerForm.allowedPaths, 'aria-label': t.officerPathsLabel, spellCheck: false,
+            onChange: (event: { target?: { value?: string } }) => setOfficerForm(current => current === null ? current : { ...current, allowedPaths: event.target?.value ?? '' }) }),
+          h('input', { style: css.input, type: 'text', value: officerForm.skills, 'aria-label': t.officerSkillsLabel, spellCheck: false,
+            onChange: (event: { target?: { value?: string } }) => setOfficerForm(current => current === null ? current : { ...current, skills: event.target?.value ?? '' }) }),
+          h('div', { style: css.actions },
+            button(officerBusy ? t.officerReviewing : t.officerStart, () => { void startOfficerReview() }, officerBusy || editorBusy || saving || submitting || officerForm.title.trim().length === 0),
+            button(t.officerCancelForm, () => { setOfficerForm(null); setOfficerError(null) }, officerBusy || editorBusy || saving || submitting),
+          ),
+        ) : null,
+        officerForm === null && !officer.entries.some(entry => entry.state === 'running') ? h('div', { style: css.actions },
+          button(t.askOfficer, () => setOfficerForm({ title: '', checkItems: '', allowedPaths: '', skills: '' }), officerBusy || editorBusy || saving || submitting),
+        ) : null,
       ) : null,
       visible && activePreview ? h('div', { style: css.panel },
         activePreview.preview ? h('pre', { style: css.pre, tabIndex: 0, 'aria-label': t.preview }, activePreview.preview) : null,

@@ -118,6 +118,8 @@ tools:
   writeFileSync(script, JSON.stringify({
     contextWindow: 100000,
     rules: [
+      { contains: 'P1-OFFICER-TAKEOVER', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'late officer result', evidence: [], uncertainties: [] }, delayMs: 5000 }] },
+      { contains: 'P1-OFFICER', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'P1 officer approved', evidence: [], uncertainties: [] } }] },
       { contains: 'P1-GUARD-READ', responses: [
         { tool: 'read', args: { file_path: allowedFile } },
         { tool: 'read', args: { file_path: deniedFile } },
@@ -361,6 +363,26 @@ tools:
   await reloadConfirm.click()
   await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
   check('p1-policy-editor-retrust', true, 'saved policy required and completed a fresh trust confirmation')
+
+  const askOfficer = page.getByRole('button', { name: /Ask Officer|交给 Officer 审查/i }).first()
+  await askOfficer.waitFor({ state: 'visible', timeout: 15_000 })
+  await askOfficer.click()
+  await page.getByLabel(/Review title|审查标题/i).first().fill('P1-OFFICER-APPROVE')
+  await page.getByLabel(/Check items|检查项/i).first().fill('Check the allowed file')
+  await page.getByLabel(/Allowed paths|允许读取的路径/i).first().fill(allowedFile)
+  await page.getByRole('button', { name: /Start review|开始审查/i }).first().click()
+  await page.getByText(/Approved|已批准/i).first().waitFor({ state: 'visible', timeout: 20_000 })
+  check('p1-officer-ui-approved', await page.getByText('P1 officer approved').first().isVisible(), 'Officer review completed with a structured approval')
+  await page.getByRole('button', { name: /Ask Officer|交给 Officer 审查/i }).first().click()
+  await page.getByLabel(/Review title|审查标题/i).first().fill('P1-OFFICER-TAKEOVER')
+  await page.getByLabel(/Check items|检查项/i).first().fill('Wait for a user takeover')
+  await page.getByLabel(/Allowed paths|允许读取的路径/i).first().fill(allowedFile)
+  await page.getByRole('button', { name: /Start review|开始审查/i }).first().click()
+  await page.getByText(/Reviewing…|审查中…/i).first().waitFor({ state: 'visible', timeout: 12_000 })
+  await page.getByRole('button', { name: /Reject|拒绝/i }).first().click()
+  await page.getByText(/Rejected|已拒绝/i).first().waitFor({ state: 'visible', timeout: 12_000 })
+  const takeoverCard = page.getByText('P1-OFFICER-TAKEOVER', { exact: true }).first()
+  check('p1-officer-ui-takeover', await takeoverCard.isVisible() && await page.getByText('human-takeover', { exact: false }).first().isVisible(), 'user takeover settled the review before the delayed model result')
   await page.screenshot({ path: join(EVIDENCE, 'ui.png'), fullPage: true })
   renameSync(join(workspace, '.dsh-guard'), join(workspace, '.guard-data-p4'))
   symlinkSync(join(workspace, '.guard-data-p4'), join(workspace, '.dsh-guard'), 'dir')

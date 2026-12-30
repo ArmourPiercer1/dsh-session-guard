@@ -1,5 +1,6 @@
 import type { Registration } from '@dsh-session-guard/dsh-adapter'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
+import type { OfficerDecision, OfficerReviewRequest, OfficerService } from '@dsh-session-guard/officer'
 import type { Challenge } from './trust.ts'
 import { PolicyConflict, readPolicyDocument, writePolicyDocument, type PolicyVersion } from './config.ts'
 import { PreviewAvailabilityError } from './preview.ts'
@@ -36,22 +37,29 @@ type GuardRouteAction = 'enable' | 'reload'
 type GuardRouteObservation = 'paused' | 'needs-review' | 'changed'
 type GuardRouteState = 'hidden' | 'trusted' | GuardRouteObservation
 type GuardRouteStatus = Readonly<{ state: GuardRouteState; reason?: string }>
-type GuardRouteKind = 'status' | 'preview' | 'details' | 'commit' | 'candidate' | 'policy' | 'policy-save'
+type GuardRouteKind = 'status' | 'preview' | 'details' | 'commit' | 'candidate' | 'policy' | 'policy-save' | 'officer-state' | 'officer-start' | 'officer-takeover' | 'officer-cancel'
 type GuardRouteBinding = Readonly<{ agent: GuardRouteAgent; root: string }>
 type GuardRoutePending = Readonly<{ peer: GuardRoutePeer; page: symbol; agent: GuardRouteAgent; root: string; challenge: GuardRouteChallenge; action: GuardRouteAction }>
 type GuardRoutePolicyPending = Readonly<{ peer: GuardRoutePeer; page: symbol; agent: GuardRouteAgent; root: string; token: string; expected: PolicyVersion; content: string; digest: string; expires: number }>
+type GuardOfficerJob = { id: string; title: string; parentSessionId: string; startedAt: number; state: 'running' | 'done' | 'error'; decision?: OfficerDecision; error?: string; finishedAt?: number }
+type GuardOfficerStateEntry = Readonly<{ id: string; title: string; parentSessionId: string; startedAt: number; state: 'running' | 'done' | 'error'; decision?: OfficerDecision; error?: string; finishedAt?: number }>
 type GuardRouteRecord = { agent: GuardRouteAgent; root: string; everTrusted: boolean; digest: string | undefined; observation: GuardRouteObservation | undefined }
 type GuardRoutePatch = { everTrusted?: boolean; digest?: string | undefined; observation?: GuardRouteObservation | undefined }
 type GuardRouteHandler = (form: URLSearchParams, id: string, peer: GuardRoutePeer, res: GuardRouteResponse) => void
 
-export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort): void {
+export type OfficerPort = Pick<OfficerService, 'review' | 'takeOver' | 'cancel' | 'pending'>
+
+export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort, officer?: OfficerPort): void {
   const limit = 256
   const pending = new Map<string, GuardRoutePending>()
   const policyPending = new Map<string, GuardRoutePolicyPending>()
+  const officerJobs = new Map<string, GuardOfficerJob>()
   const records = new Map<string, GuardRouteRecord>()
   let pages = new WeakMap<GuardRoutePeer, symbol>()
   const attempt = <T>(action: () => T, fallback: T): T => { try { return action() } catch { return fallback } }
   const message = (error: unknown): string => error instanceof Error ? error.message : String(error)
+  const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+  const isStrings = (value: unknown): value is readonly string[] => Array.isArray(value) && value.every(item => typeof item === 'string')
   const send = (res: GuardRouteResponse, status: number, value: unknown): void => {
     try { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-frame-options': 'SAMEORIGIN' }); res.end(JSON.stringify(value)) } catch {}
   }
@@ -216,7 +224,8 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort):
     const track = (value: unknown): void => { if (typeof value === 'function') releases.push(value as () => void) }
     const cleanup = (): void => {
       for (const release of releases.splice(0).reverse()) { try { release() } catch {} }
-      pending.clear(); policyPending.clear(); records.clear(); pages = new WeakMap<GuardRoutePeer, symbol>()
+      for (const job of officerJobs.values()) if (job.state === 'running') { try { officer?.cancel(job.id) } catch {} }
+    officerJobs.clear(); pending.clear(); policyPending.clear(); records.clear(); pages = new WeakMap<GuardRoutePeer, symbol>()
     }
     try {
       track(host.on('webserver/index-inject', (_rows, peer) => {
@@ -335,6 +344,66 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort):
           return send(res, 200, { id, outcome: 'unavailable', reason: message(error) })
         }
       }, { keys: 'id,challenge', maxBytes: 1024 })
+      route('/dsh-session-guard/officer/state', 'officer-state', false, (_form, id, _peer, res) => {
+        const live = binding(id)
+        if (!live) { forget(id); return send(res, 403, { id, outcome: 'unavailable' }) }
+        if (officer === undefined) return send(res, 200, { id, outcome: 'unavailable', reason: 'officer service unavailable' })
+        const entries: GuardOfficerStateEntry[] = [...officerJobs.values()].filter(job => job.parentSessionId === id)
+        const known = new Set(entries.map(entry => entry.id))
+        for (const pending of officer.pending()) {
+          if (pending.parentSessionId !== id || known.has(pending.id)) continue
+          entries.push({ id: pending.id, title: 'Officer review', parentSessionId: id, startedAt: pending.startedAt, state: 'running' })
+        }
+        entries.sort((left, right) => right.startedAt - left.startedAt)
+        return send(res, 200, { id, outcome: 'officer', entries: entries.slice(0, 12) })
+      })
+      route('/dsh-session-guard/officer/start', 'officer-start', false, (form, id, _peer, res) => {
+        const live = binding(id)
+        if (!live) { forget(id); return send(res, 403, { id, outcome: 'unavailable' }) }
+        if (officer === undefined) return send(res, 200, { id, outcome: 'unavailable', reason: 'officer service unavailable' })
+        const requestText = form.get('request')
+        if (typeof requestText !== 'string' || requestText.length === 0) return send(res, 200, { id, outcome: 'invalid', reason: 'provide an officer review request' })
+        let raw: unknown
+        try { raw = JSON.parse(requestText) } catch { return send(res, 200, { id, outcome: 'invalid', reason: 'officer review request is not valid JSON' }) }
+        if (!record(raw) || typeof raw.title !== 'string' || raw.title.length === 0 || !isStrings(raw.checkItems) || !isStrings(raw.allowedPaths) ||
+            (raw.summary !== undefined && typeof raw.summary !== 'string') || (raw.skills !== undefined && !isStrings(raw.skills))) {
+          return send(res, 200, { id, outcome: 'invalid', reason: 'officer review request has invalid fields' })
+        }
+        if (officer.pending().some(entry => entry.parentSessionId === id)) return send(res, 200, { id, outcome: 'busy', reason: 'another officer review is active for this session' })
+        const reviewId = 'officer-ui-' + randomUUID()
+        const request: OfficerReviewRequest = { id: reviewId, title: raw.title, checkItems: raw.checkItems, allowedPaths: raw.allowedPaths,
+          ...(raw.summary === undefined ? {} : { summary: raw.summary }), ...(raw.skills === undefined ? {} : { skills: raw.skills }) }
+        const startedAt = Date.now()
+        const job: GuardOfficerJob = { id: reviewId, title: raw.title, parentSessionId: id, startedAt, state: 'running' }
+        put(officerJobs, reviewId, job)
+        void officer.review(live.agent, request).then(
+          decision => { job.state = 'done'; job.decision = decision; job.finishedAt = Date.now() },
+          error => { job.state = 'error'; job.error = message(error); job.finishedAt = Date.now() },
+        )
+        return send(res, 200, { id, outcome: 'started', reviewId })
+      }, { keys: 'id,request', maxBytes: 16_384 })
+      route('/dsh-session-guard/officer/takeover', 'officer-takeover', false, (form, id, _peer, res) => {
+        const live = binding(id)
+        if (!live) { forget(id); return send(res, 403, { id, outcome: 'unavailable' }) }
+        if (officer === undefined) return send(res, 200, { id, outcome: 'unavailable', reason: 'officer service unavailable' })
+        const reviewId = form.get('reviewId'), decision = form.get('decision')
+        if (!reviewId || (decision !== 'approve' && decision !== 'reject' && decision !== 'escalate')) return send(res, 200, { id, outcome: 'invalid' })
+        if (!officer.pending().some(entry => entry.id === reviewId && entry.parentSessionId === id)) return send(res, 200, { id, outcome: 'invalid', reason: 'review is not active for this session' })
+        let taken = false
+        try { taken = officer.takeOver(reviewId, decision) } catch { taken = false }
+        return send(res, 200, { id, outcome: 'taken', taken })
+      }, { keys: 'id,reviewId,decision', maxBytes: 1024 })
+      route('/dsh-session-guard/officer/cancel', 'officer-cancel', false, (form, id, _peer, res) => {
+        const live = binding(id)
+        if (!live) { forget(id); return send(res, 403, { id, outcome: 'unavailable' }) }
+        if (officer === undefined) return send(res, 200, { id, outcome: 'unavailable', reason: 'officer service unavailable' })
+        const reviewId = form.get('reviewId')
+        if (!reviewId) return send(res, 200, { id, outcome: 'invalid' })
+        if (!officer.pending().some(entry => entry.id === reviewId && entry.parentSessionId === id)) return send(res, 200, { id, outcome: 'invalid', reason: 'review is not active for this session' })
+        let cancelled = false
+        try { cancelled = officer.cancel(reviewId) } catch { cancelled = false }
+        return send(res, 200, { id, outcome: 'cancelled', cancelled })
+      }, { keys: 'id,reviewId', maxBytes: 1024 })
       route('/dsh-session-guard/commit', 'commit', true, (form, id, peer, res) => {
         const live = binding(id)
         if (!live) { forget(id); return send(res, 403, { outcome: 'invalid' }) }

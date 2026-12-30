@@ -91,11 +91,21 @@ try {
   const unavailableBash = await callTool(ctx, agent, 'bash', { command: 'true' })
   assert.equal(unavailableBash.isError, true)
 
+  const promote = await team.update({ bindingId: binding.bindingId, expectedRevision: 1, generation: 3 })
+  assert.equal(promote.ok, false, 'generation cannot be advanced through update')
+  assert.equal(promote.error.code, 'GENERATION_CONFLICT')
+  assert.equal((await team.status(binding.bindingId)).value.generation, 1)
+
   const released = await team.release(binding.bindingId)
   assert.equal(released.ok, true, JSON.stringify(released))
   expectTools('managed binding released', [])
   assert.equal((await callTool(ctx, agent, 'team_status', {})).isError, true)
 
+  const staleGeneration = await team.bind(agent, {
+    generation: 1, allowedTools: ['team_status'], teamId: 'team-test', memberId: 'member-test', role: 'member', instanceId: 'instance-test',
+  })
+  assert.equal(staleGeneration.ok, false, 'a released generation cannot be bound again')
+  assert.equal(staleGeneration.error.code, 'GENERATION_CONFLICT')
   const rebound = await team.bind(agent, {
     generation: 2, allowedTools: ['team_status'], teamId: 'team-test', memberId: 'member-test', role: 'member', instanceId: 'instance-test',
   })
@@ -108,12 +118,48 @@ try {
   const restoredLease = await ctx.sessionGuard.establish({ sessionId, consumer: 'p5-test-restored-resource', tools: ['read'] })
   assert.equal(restoredLease.ok, true, JSON.stringify(restoredLease))
   expectTools('fresh human confirmation reopens resources', ['read', 'team_status'])
+  const oldReleasedStatus = await team.status(binding.bindingId)
+  assert.equal(oldReleasedStatus.ok, true)
+  assert.equal(oldReleasedStatus.value.state, 'released')
+  assert.equal(oldReleasedStatus.value.leaseId, undefined, 'released binding must not reveal the successor lease')
+  const staleCallback = await team.release(binding.bindingId)
+  assert.equal(staleCallback.ok, true)
+  const staleUpdate = await team.update({ bindingId: binding.bindingId, expectedRevision: 1, role: 'intruder' })
+  assert.equal(staleUpdate.ok, false)
+  assert.equal(staleUpdate.error.code, 'CLOSED')
+  assert.equal((await team.status(rebound.value.bindingId)).value.state, 'active')
+  assert.equal((await team.status(rebound.value.bindingId)).value.leaseId, restoredLease.value.leaseId)
   const restoredRead = await callTool(ctx, agent, 'read', allowed)
   assert.equal(restoredRead.isError, false)
+
+  const added = await team.update({
+    bindingId: rebound.value.bindingId, expectedRevision: 1, allowedTools: ['team_status', 'team_report'],
+  })
+  assert.equal(added.ok, true, JSON.stringify(added))
+  expectTools('collaboration tool added', ['read', 'team_report', 'team_status'])
+  assert.equal((await callTool(ctx, agent, 'team_report', {})).isError, false)
+  assert.equal((await callTool(ctx, agent, 'read', allowed)).isError, false)
+  const removed = await team.update({
+    bindingId: rebound.value.bindingId, expectedRevision: 2, allowedTools: ['team_status'],
+  })
+  assert.equal(removed.ok, true, JSON.stringify(removed))
+  expectTools('collaboration tool removed', ['read', 'team_status'])
+  assert.equal((await callTool(ctx, agent, 'team_report', {})).isError, true)
+  assert.equal((await callTool(ctx, agent, 'read', allowed)).isError, false)
+  const readded = await team.update({
+    bindingId: rebound.value.bindingId, expectedRevision: 3, allowedTools: ['team_status', 'team_report'],
+  })
+  assert.equal(readded.ok, true, JSON.stringify(readded))
+  expectTools('collaboration tool re-added', ['read', 'team_report', 'team_status'])
+  assert.equal((await callTool(ctx, agent, 'team_report', {})).isError, false)
+  assert.equal((await callTool(ctx, agent, 'read', allowed)).isError, false)
+
   assert.equal((await ctx.sessionGuard.revoke({ leaseId: restoredLease.value.leaseId })).ok, true)
   assert.equal((await ctx.sessionGuard.close({ leaseId: restoredLease.value.leaseId })).ok, true)
+  expectTools('resource lease revoked after collaboration changes', ['team_report', 'team_status'])
+  assert.equal((await callTool(ctx, agent, 'team_report', {})).isError, false)
   assert.equal((await team.release(rebound.value.bindingId)).ok, true)
-  console.log('PASS live rebind stays closed until the human trust channel re-confirms')
+  console.log('PASS live rebind, generation, lease attribution and collaboration re-authorization')
 
   let unboundPreMount = []
   let unboundPostMount = []

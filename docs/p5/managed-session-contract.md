@@ -1,6 +1,6 @@
 # P5.1 受管会话生产契约（v1.2，提案 + Guard 侧最小实现）
 
-- 状态：**契约已由 PR #18 合入；P5.1 Guard 侧最小切片已由 PR #19 合入 main；独立复核确认 P5.1 范围内无 Blocker/High，P5.2 准入项见下；待用户架构复审；P5/P6 未完成。** 依据 [Issue #16](https://github.com/ArmourPiercer1/dsh-session-guard/issues/16)、[PR #17](https://github.com/ArmourPiercer1/dsh-session-guard/pull/17) 的 scoped-root 可行性与 2026-12-30 用户裁决（由 Guard 侧设计最小版本化生产契约）。
+- 状态：**契约已由 PR #18 合入，P5.1 已合入 main 并通过用户独立架构审查；P5.2 已获准按固定目录、Guard 独占资源和受管模式禁用 `team_shell_ask` 的方向开始。P5/P6 未完成。** 依据 [Issue #16](https://github.com/ArmourPiercer1/dsh-session-guard/issues/16)、[PR #17](https://github.com/ArmourPiercer1/dsh-session-guard/pull/17) 的 scoped-root 可行性与 2026-12-30 用户裁决（由 Guard 侧设计最小版本化生产契约）。
 - 目标：在**不修改宿主、不接纳任意第二 provider、不提供模型可调用的管理入口**的前提下，让 Guard 独占资源执行，Team 提供组织身份与协作工具，并保持 Guard/Team 通过版本化服务协作。
 - 不在本阶段：真实 Team 实现（P5.2）、资源硬上限/审批目标/等待唤醒的扩大迁移、P6 发布。旧的双 provider 反例（工具名 allowlist、任意插件/实现注入、通用 adopt）仍然禁止。
 
@@ -14,10 +14,10 @@
 - 资源恢复语义：binding 释放/过期或资源 lease 关闭会 retire Guard 运行时信任入口；重新绑定只恢复协作资格，资源工具必须由人通过 Guard 管理通道重新 preview/commit（若工作区策略仍被信任，preview 可直接返回 trusted 并重新 arm，不依赖 Team 自动开权）。
 - 测试服务：`tests/p5/plugins/p5-team-test-service.mjs` 是受信测试 Team 服务，仅调用公开 `sessionGuard`；插件卸载时释放集合，不导入 Team 源码/DB，不是产品。
 - 证据（在 Node v24.22.3、DSH rc.1 `bb6cdc3` 的真实宿主上）：
-  - `npm run p5:unit`（`service-contract.test.mjs` + `managed-session.test.mjs`，14 项）通过；新增覆盖 set release/重注册、绑定前资源拒绝、并发 bind、set release 与 mount 并发、TTL 墙钟回拨/提前 timer、真实 wall `expiresAt`、P2 update 不续 TTL。
-  - `DSH_SOURCE=/path/to/built/deepseek-harness npm run p5:managed` 或 `npm run p5:managed:p0`：PASS（发布前 gate root、未绑定默认空、bind 后协作、资源 lease 才发布资源、resource revoke、release、live rebind 在人重新确认前保持资源关闭、普通 Guard + 受管 Agent 同宿主无交叉、Team unload/reload 关闭并释放活动资源 lease、Guard 卸载后不可用）；源检出 Runner 检查 Node 24.22.3、DSH `bb6cdc3` 和干净宿主树；`p5:managed:p0` 使用 `tests/p5/host/` 固定的 DSH 0.3.0-rc.1 包与 testkit，不依赖源检出，并已加入工程 CI（`p5-managed` job）。
+  - `npm run p5:unit`（`service-contract.test.mjs` + `managed-session.test.mjs`，19 项）通过；覆盖 set release/重注册、绑定前资源拒绝、并发 bind、set release 与 mount 并发、TTL 墙钟回拨/提前 timer、真实 wall `expiresAt`、P2 update 不续 TTL，以及独立审查追加的三项生命周期回归：update 不得推进代际、释放/过期/集合重载后旧代际不可租用、租约只归属当前 binding、协作工具反复增删和失败回滚。P2 TTL 测试改用注入时钟，移除了墙钟等待造成的偶发失败。
+  - `DSH_SOURCE=/path/to/built/deepseek-harness npm run p5:managed` 或 `npm run p5:managed:p0`：PASS（发布前 gate root、未绑定默认空、bind 后协作、资源 lease 才发布资源、resource revoke、release、live rebind 在人重新确认前保持资源关闭、旧 released binding 不返回新租约、协作工具增删重加后 read 仍可用、普通 Guard + 受管 Agent 同宿主无交叉、Team unload/reload 关闭并释放活动资源 lease、Guard 卸载后不可用）；源检出 Runner 检查 Node 24.22.3、DSH `bb6cdc3` 和干净宿主树；`p5:managed:p0` 使用 `tests/p5/host/` 固定的 DSH 0.3.0-rc.1 包与 testkit，不依赖源检出，并已加入工程 CI（`p5-managed` job）。
   - 回归命令见 PR #19 CI；本地已跑 `typecheck` 44 文件、`p1:ordinary` 63/63、`p2:unit`、`p2:service` 26/26、`p2:gate` 31/31、`p3:officer` 55/55；后续 hardening PR 与 CI 复核 N1（set release 并发 bind）和 P2 update TTL 语义。
-- 尚未实现/未验证（P5.2 准入）：真实 Team 的接入与固定定义按 Agent 路由；Team 强制 TTL/心跳（当前显式 release 与 TTL 可用，但无自动服务消失检测）；Team 当前 effectful shell approval 与 Guard 协作边界的归属决定；重启/两种插件加载顺序的完整自动恢复；in-flight 已执行调用取消；managed preset 在用户 preset picker 的可见性；资源上限/审批目标/等待唤醒；完整 Web 验收；用户架构复审。
+- 尚未实现/未验证（P5.2 进行条件）：真实 Team 的接入与固定定义按 Agent 路由；Team 强制 TTL/心跳（当前显式 release 与 TTL 可用，但无自动服务消失检测）；受管模式明确禁用 `team_shell_ask`，后续单独迁移审批能力；重启/两种插件加载顺序的完整自动恢复；in-flight 已执行调用取消；managed preset 在用户 preset picker 的可见性；资源上限/审批目标/等待唤醒；完整 Web 验收。
 ## 1. 术语与边界
 
 - **受管会话**：Team 的一个 Leader/Member 的宿主 Agent，使用独立的 Guard 受管 Team preset：`dsh-guard-managed-v040`。该 preset id 是持久化的“受管模式”标记；普通 Guard 会话仍用 `dsh-guard-v040`，行为不变。
@@ -71,6 +71,8 @@ interface GuardSessionServiceV12 {
     generation?: number; role?: string; allowedTools?: readonly string[]
     ttlMs?: number | null
   }): Promise<GuardServiceResult<GuardManagedBindingView>>
+  // generation 只能等于当前代际；要换代必须 releaseManagedSession 后用更高
+  // generation 重新 bind。leaseId 只能是当前 binding 自己的资源租约。
 
   renewManagedSession(request: { bindingId: string }): Promise<GuardServiceResult<GuardManagedBindingView>>
 
@@ -82,6 +84,7 @@ interface GuardSessionServiceV12 {
 - `GuardCollaborationTool` 至少包含 `{ name, definition, effect: 'collaboration' }`；`definition` 是 Team 的固定工具实现。Guard 在注册时冻结名称/定义对象身份；每 Agent 的绑定只能引用该集合中的定义。名称必须在 Team 协作命名空间（`team_*`/`wait_agent` 等，具体清单由契约版本固定），不能与 Guard 资源工具同名，不能是资源/执行/MCP/外部 provider。
 - `registerCollaborationSet` 只接受 `protocol:'dsh-agent-team/guard-collaboration'`、`version:1`；重复 set/同名/与 Guard 工具冲突/缺少 effect 的注册显式失败。它不是通用 provider 注册：一个受管环境只允许一个固定的协作集合，集合在进程期内不可通过用户配置或模型参数扩展。`releaseCollaborationSet` 是唯一的替换前置步骤，并强制关闭该集合的所有绑定。
 - `bindManagedSession` 校验：`presetId` 是受管 Team Guard preset；`agent` 与宿主 session、`sessionId` 一致；Agent 尚未被其它绑定占用；`allowedTools ⊆ setId`；`instanceId`/`generation` 形状有界；同一 Agent/session 当前只有一个 managed binding；Agent 已处于受管 preset 或有可 mount 的受管 preset。mount await 后重新核对当前 set 与 binding/generation；若集合在 mount 期间已 `releaseCollaborationSet`，本次 bind 失败并清理注册的协作工具。Guard 不接收/信任 Team 传入的 setup scope，作用域只来自 `agent.ctx`。Guard 不能独立验证 Team 的成员资格/角色，这些由受信 Team 服务负责；Guard 只验证宿主身份、会话/实例/代际的新旧及集合成员身份。新建/恢复均应在 Agent setup 中完成绑定（发布前）；已发布 Agent 的 live rebind 只作为恢复路径，且不得自动打开资源。
+- `updateManagedSession` 不允许改变 generation；要换代必须 `releaseManagedSession` 后用更高 generation 重新 bind。`allowedTools` 的增删只保留当前快照里有效的注册；新增失败回滚且不影响旧快照，移除后再加入必须重新注册并实际可用。`leaseId` 只能是当前 binding 自己的资源 lease。
 - 新增错误码/结果：`EXPIRED`（含 v1.1 已有）、`GENERATION_CONFLICT`、`BINDING_NOT_FOUND`；不静默降级为普通 Guard 或团队原生工具。
 
 ### 2.2 与 v1.1 资源租约的关系
@@ -91,7 +94,7 @@ interface GuardSessionServiceV12 {
   - 资源租约有效时，发布该租约 ceiling 与 Guard 策略交集中的资源工具；
   - `revoke`/资源 `close` 只隐藏/停止资源工具，**不删除**有效的 Team 绑定或协作工具；
   - 资源租约过期同样只关闭资源工具；协作资格独立处理。
-- Team 绑定失去/过期/释放时，关闭该 Agent 的全部 Guard 与协作工具，并撤销其活动资源租约；不会自动恢复。必须重新 bind 才能恢复协作资格。
+- Team 绑定失去/过期/释放时，关闭该 Agent 的全部 Guard 与协作工具，并撤销其活动资源租约；不会自动恢复。必须重新 bind 才能恢复协作资格。generation 只增不减：释放/过期/集合重载后旧代际不能重新 bind；绑定视图（含 released/expired）只能携带该 binding 自己的资源租约，旧/非当前 binding 不得带出后继租约。`release/update/renew/status` 及 bind 返回视图统一使用这一归属规则。
 - **资源恢复需人验证**：binding 失去/过期或资源 lease 关闭会撤掉 Guard 运行时信任入口；live rebind 只恢复协作工具。新的资源 lease 必须经 Guard 的人工管理通道 preview/commit 重新 arm（若工作区策略仍被信任，preview 可能直接返回 `trusted`；它不是 Team 可自动调用的入口）。P5.2 必须把这一“等待用户验证”状态反馈给用户。
 - 资源撤销与协作撤销的审计/状态分别返回（binding 与 lease 两个视图），避免把“资源被撤”误报为“团队资格被撤”。
 

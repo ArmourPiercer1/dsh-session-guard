@@ -8,6 +8,15 @@ function harness(options = {}) {
   agents.set(sessionId, { session: { id: sessionId } })
   let retireCalls = 0
   let ceiling
+  const state = { now: 0, wall: 1_000, timers: [] }
+  const serviceOptions = options.fakeClock ? {
+    clock: { now: () => state.now, wall: () => state.wall },
+    schedule: (callback, delay) => {
+      const timer = { callback, due: state.now + delay, canceled: false }
+      state.timers.push(timer)
+      return { cancel: () => { timer.canceled = true } }
+    },
+  } : undefined
   const host = {
     agents,
     tools: {
@@ -25,25 +34,29 @@ function harness(options = {}) {
       if (options.retireDelayMs) await new Promise(resolve => setTimeout(resolve, options.retireDelayMs))
     },
   }
-  return { sessionId, host, activation, getRetire: () => retireCalls, getCeiling: () => ceiling }
+  return { sessionId, host, activation, state, serviceOptions, getRetire: () => retireCalls, getCeiling: () => ceiling }
 }
 
 
-test('P2 update changes the tool ceiling without renewing the consumer TTL', async () => {
-  const h = harness()
-  const { service, dispose } = createGuardSessionService(h.host, h.activation)
+test('P2 update changes the tool ceiling without renewing the monotonic-consumer TTL', async () => {
+  const h = harness({ fakeClock: true })
+  const { service, dispose } = createGuardSessionService(h.host, h.activation, h.serviceOptions)
   try {
     const established = await service.establish({
       sessionId: h.sessionId, consumer: 'update-ttl', tools: ['read'], leaseTtlMs: 1_000,
     })
     assert.equal(established.ok, true)
-    await new Promise(resolve => setTimeout(resolve, 300))
+    assert.equal(established.value.expiresAt, 2_000)
+    h.state.now = 300
+    h.state.wall = 5_000
     const updated = await service.update({
       leaseId: established.value.leaseId, expectedRevision: established.value.revision, tools: ['read', 'write'],
     })
     assert.equal(updated.ok, true)
     assert.equal(updated.value.revision, 2)
-    await new Promise(resolve => setTimeout(resolve, 900))
+    assert.equal(updated.value.expiresAt, 2_000)
+    h.state.now = 1_100
+    h.state.wall = 900
     const status = await service.status({ leaseId: established.value.leaseId })
     assert.equal(status.ok, true)
     assert.equal(status.value.state, 'expired')

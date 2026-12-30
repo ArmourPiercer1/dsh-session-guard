@@ -31,6 +31,8 @@ export type OfficerAsk = Readonly<{
   trustRevision?: number
 }>
 export type OfficerAskResult = Readonly<{ decision: 'approve' | 'reject' | 'escalate'; reason?: string }>
+export type OfficerApprovalOutcome = 'allowed' | 'denied' | 'fallback' | 'apply-failed' | 'expired'
+export type OfficerAskReport = Readonly<{ agent: Agent; askId: string; sessionId: string; outcome?: OfficerApprovalOutcome; execution?: 'executed' | 'failed' }>
 export type WorkspaceRoot = Readonly<{ path:string; sessionIds:readonly string[] }>
 export type WorkspaceRegistry = Readonly<{ list():readonly WorkspaceRoot[] }>
 export type ApprovalHost = Readonly<{
@@ -44,6 +46,7 @@ export type ApprovalHost = Readonly<{
 export type Host = {
   approval?: ApprovalHost
   askOfficer?: (input: OfficerAsk) => Promise<OfficerAskResult | undefined>
+  reportOfficer?: (report: OfficerAskReport) => void
   subagents?: SubagentHost
   loader: {
     builtins: Record<string,unknown>

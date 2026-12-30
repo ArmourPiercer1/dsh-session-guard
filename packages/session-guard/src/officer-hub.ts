@@ -36,6 +36,8 @@ export type OfficerHubEntry = Readonly<{
   error?: string
   settledBy?: 'officer' | 'user' | 'system'
   ask?: OfficerAskEnvelope
+  approval?: 'allowed' | 'denied' | 'fallback' | 'apply-failed' | 'expired'
+  execution?: 'executed' | 'failed'
 }>
 export type OfficerHubState = Readonly<{ entries: readonly OfficerHubEntry[]; delegatedTools: readonly string[]; configError?: string }>
 export type OfficerHub = Readonly<{
@@ -44,13 +46,14 @@ export type OfficerHub = Readonly<{
   startAsk(input: Parameters<NonNullable<Host['askOfficer']>>[0]): Promise<Readonly<{ decision: 'approve' | 'reject' | 'escalate'; reason?: string }> | undefined>
   handles(tool: string): boolean
   cancelSession(sessionId: string): void
+  reportAsk(report: Parameters<NonNullable<Host['reportOfficer']>>[0]): void
   takeOver(sessionId: string, reviewId: string, decision: 'approve' | 'reject' | 'escalate'): boolean
   cancel(sessionId: string, reviewId: string): boolean
   dispose(): void
 }>
 type Job = {
   id: string; kind: 'manual' | 'ask'; title: string; parentSessionId: string; state: 'running' | 'done' | 'error' | 'cancelled'
-  startedAt: number; finishedAt?: number; decision?: OfficerDecision; error?: string; settledBy?: 'officer' | 'user' | 'system'; ask?: OfficerAskEnvelope
+  startedAt: number; finishedAt?: number; decision?: OfficerDecision; error?: string; settledBy?: 'officer' | 'user' | 'system'; ask?: OfficerAskEnvelope; approval?: 'allowed' | 'denied' | 'fallback' | 'apply-failed' | 'expired'; execution?: 'executed' | 'failed'
 }
 const ASK_TIMEOUT_MS = 60_000
 const MAX_JOBS = 256
@@ -84,6 +87,7 @@ function parseConfig(raw: unknown): Readonly<{ config: OfficerAskConfig; error?:
       }
       const allowedPaths = strings(rawDelegate.allowedPaths, 'allowedPaths', 64, 4096, true)
       const checkItems = strings(rawDelegate.checkItems, 'checkItems', 32, 1000, true)
+      if (allowedPaths.length === 0 || checkItems.length === 0) throw new Error(`invalid officer ask config: delegate ${tool} must declare nonempty allowedPaths and checkItems`)
       const skills = strings(rawDelegate.skills, 'skills', 64, 128, false)
       config[tool] = Object.freeze({ allowedPaths, checkItems, skills, ...(timeout === undefined ? {} : { timeoutMs: timeout }) })
     }
@@ -129,7 +133,7 @@ export function createOfficerHub(service: OfficerService, rawConfig: unknown): O
         id: job.id, kind: job.kind, title: job.title, parentSessionId: job.parentSessionId, state: job.state, startedAt: job.startedAt,
         ...(job.finishedAt === undefined ? {} : { finishedAt: job.finishedAt }), ...(job.decision === undefined ? {} : { decision: job.decision }),
         ...(job.error === undefined ? {} : { error: job.error }), ...(job.settledBy === undefined ? {} : { settledBy: job.settledBy }),
-        ...(job.ask === undefined ? {} : { ask: job.ask }),
+        ...(job.ask === undefined ? {} : { ask: job.ask }), ...(job.approval === undefined ? {} : { approval: job.approval }), ...(job.execution === undefined ? {} : { execution: job.execution }),
       }))),
     delegatedTools: Object.freeze(Object.keys(config).sort()),
     ...(configError === undefined ? {} : { configError }),
@@ -174,6 +178,14 @@ export function createOfficerHub(service: OfficerService, rawConfig: unknown): O
       try { service.cancel(job.id) } catch {}
     }
   }
+  const reportAsk = (report: Parameters<NonNullable<Host['reportOfficer']>>[0]): void => {
+    for (const job of jobs.values()) {
+      if (job.parentSessionId !== report.sessionId || job.ask?.askId !== report.askId) continue
+      if (report.outcome !== undefined) job.approval = report.outcome
+      if (report.execution !== undefined) job.execution = report.execution
+      return
+    }
+  }
   const takeOver = (sessionId: string, reviewId: string, decision: 'approve' | 'reject' | 'escalate'): boolean => {
     const job = jobs.get(reviewId)
     if (job === undefined || job.parentSessionId !== sessionId || job.state !== 'running') return false
@@ -194,5 +206,5 @@ export function createOfficerHub(service: OfficerService, rawConfig: unknown): O
     for (const job of jobs.values()) if (job.state === 'running') { try { service.cancel(job.id) } catch {} }
     jobs.clear()
   }
-  return Object.freeze({ state, startManual, startAsk, handles, cancelSession, takeOver, cancel, dispose })
+  return Object.freeze({ state, startManual, startAsk, handles, cancelSession, reportAsk, takeOver, cancel, dispose })
 }

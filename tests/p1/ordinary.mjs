@@ -396,6 +396,8 @@ tools:
   const autoOfficerCard = page.getByText('Guard approval for glob', { exact: true }).first()
   await autoOfficerCard.waitFor({ state: 'visible', timeout: 15_000 })
   check('p1-officer-auto-card', await autoOfficerCard.isVisible() && await page.getByText('P1 auto officer approved', { exact: true }).first().isVisible(), 'automatic ask review is visible with its decision')
+  check('p1-officer-auto-receipt', await page.getByText(/Guard: allowed once|守卫：仅本次允许/i).first().isVisible()
+    && await page.getByText(/Execution: completed|执行：已完成/i).first().isVisible(), 'ask card separates Officer approval, Guard grant and execution receipt')
   check('p1-officer-delegated-tools', await page.getByText(/Ask-bound tools: glob|自动交给 Officer 的类型：glob/i).first().isVisible(), 'delegated ask type is shown in the Officer panel')
   check('p1-officer-auto-envelope', await page.getByText(/Effects: execute|效果：execute/i).first().isVisible() && await page.getByText(/Policy revision: 1|策略修订：1/i).first().isVisible(), 'ask-bound review shows effects and policy revision')
   await sendPrompt('P1-AUTO-TAKEOVER')
@@ -405,7 +407,8 @@ tools:
   const autoAfter = readJsonl(observerLog)
   const autoDenied = autoAfter.find(entry => entry.event === 'tool-result' && entry.sessionId === guardSession && entry.tool === 'glob'
     && String(entry.arguments?.path ?? '').includes('takeover') && entry.isError === true)
-  check('p1-auto-ask-takeover-denied', autoDenied !== undefined, JSON.stringify(autoDenied))
+  await page.getByText(/Guard: denied|守卫：拒绝/i).first().waitFor({ state: 'visible', timeout: 8_000 })
+  check('p1-auto-ask-takeover-denied', autoDenied !== undefined && await page.getByText(/Guard: denied|守卫：拒绝/i).first().isVisible(), JSON.stringify(autoDenied))
   await wait(5500)
   check('p1-auto-ask-takeover-late-discarded', await page.getByText(/Taken over by user|用户已接管/i).first().isVisible().catch(() => false)
     && !(await page.getByText('late auto takeover officer', { exact: false }).first().isVisible().catch(() => false)), 'auto-ask takeover denied the tool and the 5s delayed model result did not overwrite it')

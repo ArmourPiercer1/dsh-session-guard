@@ -57,6 +57,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
   const approvals = new ApprovalBroker()
   const approvedCalls = new WeakSet<Execution>()
   const approvedRequests = new WeakMap<Execution, string>()
+  const officerApproved = new WeakMap<Execution, string>()
   let installed: ReadonlyMap<string, object> = new Map()
   let terminals: TerminalService | undefined
   const leases = new Map<Agent, Lease>(), states = new WeakMap<Agent, State>()
@@ -159,8 +160,14 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     let timedOut = false
     const timer = setTimeout(() => { timedOut = true; controller.abort() }, APPROVAL_WINDOW_MS)
     const signal = exec.signal === undefined ? controller.signal : AbortSignal.any([exec.signal, controller.signal])
+    let officerAttempted = false
     let officerDecision: Awaited<ReturnType<NonNullable<Host['askOfficer']>>> | undefined
+    const reportOfficer = (outcome: 'allowed' | 'denied' | 'fallback' | 'apply-failed' | 'expired', execution?: 'executed' | 'failed'): void => {
+      if (ctx.reportOfficer === undefined) return
+      try { ctx.reportOfficer({ agent: exec.agent, askId: id, sessionId: lease.context.subject.session, outcome, ...(execution === undefined ? {} : { execution }) }) } catch {}
+    }
     if (ctx.askOfficer !== undefined && !timedOut) {
+      officerAttempted = true
       try {
         officerDecision = await ctx.askOfficer({
           agent: exec.agent, askId: id, sessionId: lease.context.subject.session, generation: lease.context.subject.generation,
@@ -180,18 +187,23 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
             clearTimeout(timer)
             approvedCalls.add(exec)
             approvedRequests.set(exec, id)
+            officerApproved.set(exec, id)
+            reportOfficer('allowed')
             return next()
           }
         }
       }
       clearTimeout(timer)
+      reportOfficer('apply-failed')
       return { kind: 'deny', reason: 'guard officer approval could not be applied' }
     }
     if (officerDecision?.decision === 'reject') {
       approvals.decide(id, 'deny', Date.now(), 'officer')
       clearTimeout(timer)
+      reportOfficer('denied')
       return { kind: 'deny', reason: 'guard officer rejected approval' }
     }
+    if (officerAttempted) reportOfficer(timedOut ? 'expired' : 'fallback')
     let outcome: 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable' = 'unavailable'
     try {
       if (ctx.approval === undefined) outcome = 'unavailable'
@@ -223,6 +235,11 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     approvedRequests.delete(exec)
     const failed = record(result) && result.isError === true
     approvals.settle(id, failed ? 'failed' : 'executed', Date.now())
+    const officerId = officerApproved.get(exec)
+    if (officerId !== undefined && ctx.reportOfficer !== undefined) {
+      officerApproved.delete(exec)
+      try { ctx.reportOfficer({ agent: exec.agent, askId: officerId, sessionId: exec.agent.session.id, outcome: 'allowed', execution: failed ? 'failed' : 'executed' }) } catch {}
+    }
   }
   function live(exec: Execution, state: Generation['state']): Lease | undefined {
     if (exec.host || !state.active || closed) return undefined

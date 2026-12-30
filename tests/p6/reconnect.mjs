@@ -67,6 +67,7 @@ try {
   // native read and the trusted state continue.
   const after = await callTool(ctx, agent, 'mcp__poc0__echo', { text: 'after' })
   assert.equal(after.isError, true, 'a reconnected definition must not be used by the old activation')
+  assert.equal(events().some(entry => entry.event === 'call' && entry.label === 'poc0' && entry.name === 'echo' && entry.args?.text === 'after'), false, 'denied old activation call must not reach the reconnected server')
   assert.equal((await callTool(ctx, agent, 'read', { file_path: 'allowed/data.txt' })).isError, false, 'native read must continue after reconnect')
   const status = await routeRequest(routes, origin, '/dsh-session-guard/status', { id: agent.session.id }, { peer: peer() })
   assert.equal(status.body.state, 'trusted', JSON.stringify(status.body))
@@ -85,6 +86,7 @@ try {
   const next = await callTool(ctx, second, 'mcp__poc0__echo', { text: 'next' })
   assert.equal(next.isError, false, JSON.stringify(next.content))
   assert.match(next.content.filter(block => block.type === 'text').map(block => block.text).join('\n'), /P6_MCP_ECHO:poc0:next/)
+  assert.equal(events().some(entry => entry.event === 'call' && entry.label === 'poc0' && entry.name === 'echo' && entry.args?.text === 'next'), true, 'new activation call must reach the reconnected server')
   assert.equal(toolsOf(ctx, second).filter(name => /^mcp__poc0__/.test(name)).length, 2)
   console.log('PASS MCP reconnect: new definition refused by old activation, native continues, new activation re-pins')
 } finally {

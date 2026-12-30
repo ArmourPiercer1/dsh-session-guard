@@ -11,9 +11,9 @@
 
 ## 断言
 
-- 旧激活调用重连后的同名 MCP 工具被拒（旧 binding 仍 pin 旧定义对象），不会因为重名而使用新定义。
+- 旧激活调用重连后的同名 MCP 工具被拒（旧 binding 仍 pin 旧定义对象），不会因为重名而使用新定义；MCP 日志证明该 `after` 调用未到达重启后的服务器。
 - 旧激活 native `read` 继续成功，Guard 状态仍为 `trusted`；重连不在 native 可见性 manifest 上触发暂停。
-- 同工作区新 Agent 为 `needs-review`；人类确认后 pin 新定义并成功调用 `echo`，两个 MCP 工具可见。
+- 同工作区新 Agent 为 `needs-review`；人类确认后 pin 新定义并成功调用 `echo`，两个 MCP 工具可见；MCP 日志证明 `next` 调用到达重启后的服务器。
 - MCP 服务日志显示两次 initialize 与不同 PID，证明测试真的经历进程重启而非仅复用对象。
 
 ## 范围

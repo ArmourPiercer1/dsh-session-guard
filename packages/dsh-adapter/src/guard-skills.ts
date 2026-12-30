@@ -1,7 +1,7 @@
 // Guard-owned project skill provider. It uses only the public skills registry
 // provider API, never walks user/bundled roots, and never follows symlinks.
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
-import { lstat, readdir, readFile, realpath } from 'node:fs/promises'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 const PROVIDER = 'guard-filesystem'
@@ -112,9 +112,14 @@ function parseFrontmatter(raw: string): { data: Record<string, unknown>; body: s
 
 function booleanField(data: Record<string, unknown>, key: string): boolean | undefined {
   const value = data[key]
-  if (value === true || value === 1 || value === '1' || value === 'true') return true
-  if (value === false || value === 0 || value === '0' || value === 'false') return false
-  return undefined
+  if (value === true || value === 1 || value === '1') return true
+  if (value === false || value === 0 || value === '0') return false
+  if (typeof value !== 'string') return undefined
+  switch (value.toLowerCase()) {
+    case 'true': case 'yes': case 'on': return true
+    case 'false': case 'no': case 'off': return false
+    default: return undefined
+  }
 }
 
 function parseSkill(raw: string): Parsed | undefined {
@@ -122,9 +127,11 @@ function parseSkill(raw: string): Parsed | undefined {
   if (front === undefined) return undefined
   const name = front.data.name, description = front.data.description
   if (typeof name !== 'string' || !SKILL_NAME.test(name) || typeof description !== 'string' || !description.length) return undefined
-  if (front.data['disableModelInvocation'] !== undefined || front.data.modelInvocable !== undefined) return undefined
+  if (front.data.disableModelInvocation !== undefined || front.data.modelInvocable !== undefined || front.data.userInvocable !== undefined) return undefined
   const disableModel = booleanField(front.data, 'disable-model-invocation')
+  if (Object.hasOwn(front.data, 'disable-model-invocation') && disableModel === undefined) return undefined
   const user = booleanField(front.data, 'user-invocable')
+  if (Object.hasOwn(front.data, 'user-invocable') && user === undefined) return undefined
   const whenToUse = typeof front.data.whenToUse === 'string' && front.data.whenToUse.length ? front.data.whenToUse : undefined
   const known = new Set(['name', 'description', 'whenToUse', 'when-to-use', 'disable-model-invocation', 'user-invocable'])
   const metadata = Object.fromEntries(Object.entries(front.data).filter(([key]) => !known.has(key)))
@@ -136,13 +143,42 @@ function parseSkill(raw: string): Parsed | undefined {
   }
 }
 
-async function readCandidate(path: string, workspace: string, source: SkillSource, rank: number, signal: AbortSignal | undefined): Promise<Candidate | undefined> {
+function fdPathSync(fd: number): string | undefined {
+  for (const path of [`/proc/self/fd/${fd}`, `/dev/fd/${fd}`]) {
+    try { return realpathSync(path) } catch { /* try next descriptor namespace */ }
+  }
+  return undefined
+}
+async function fdPath(fd: number): Promise<string | undefined> {
+  for (const path of [`/proc/self/fd/${fd}`, `/dev/fd/${fd}`]) {
+    try { return await realpath(path) } catch { /* try next descriptor namespace */ }
+  }
+  return undefined
+}
+function readSkillFileSync(path: string, workspace: string): { raw: string; real: string } | undefined {
+  let fd: number | undefined
   try {
-    const info = await lstat(path)
+    if (constants.O_NOFOLLOW === undefined) return undefined
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+    const info = fstatSync(fd)
     if (!info.isFile() || info.size > MAX_SKILL_BYTES) return undefined
-    const real = await realpath(path)
-    if (!inside(workspace, real)) return undefined
-    const raw = await readFile(path, { encoding: 'utf8', signal })
+    const real = fdPathSync(fd)
+    if (real === undefined || !inside(workspace, real)) return undefined
+    return { raw: readFileSync(fd, 'utf8'), real }
+  } catch { return undefined } finally {
+    if (fd !== undefined) try { closeSync(fd) } catch { /* already closed */ }
+  }
+}
+async function readCandidate(path: string, workspace: string, source: SkillSource, rank: number, signal: AbortSignal | undefined): Promise<Candidate | undefined> {
+  let handle
+  try {
+    if (constants.O_NOFOLLOW === undefined) return undefined
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+    const info = await handle.stat()
+    if (!info.isFile() || info.size > MAX_SKILL_BYTES) return undefined
+    const real = await fdPath(handle.fd)
+    if (real === undefined || !inside(workspace, real)) return undefined
+    const raw = await handle.readFile({ encoding: 'utf8', signal })
     const parsed = parseSkill(raw)
     if (parsed === undefined) return undefined
     return Object.freeze({
@@ -151,6 +187,7 @@ async function readCandidate(path: string, workspace: string, source: SkillSourc
       locator: Object.freeze({ path: real }),
     })
   } catch { return undefined }
+  finally { if (handle !== undefined) await handle.close().catch(() => undefined) }
 }
 
 async function walk(root: string, workspace: string, source: SkillSource, rank: number, signal: AbortSignal | undefined, depth = 0): Promise<Candidate[]> {
@@ -214,13 +251,12 @@ function walkCatalog(root: string, workspace: string, rank: number, depth: numbe
       if (info.isSymbolicLink()) continue
       if (info.isDirectory()) { walkCatalog(path, workspace, rank, depth + 1, chosen); continue }
       if (!info.isFile() || entry.name !== 'SKILL.md' || info.size > MAX_SKILL_BYTES) continue
-      try {
-        if (!inside(workspace, realpathSync(path))) continue
-        const parsed = parseSkill(readFileSync(path, 'utf8'))
-        if (parsed === undefined) continue
-        const prior = chosen.get(parsed.name)
-        if (prior === undefined || rank < prior.rank) chosen.set(parsed.name, { name: parsed.name, description: parsed.description, rank, modelInvocable: parsed.invocation.modelInvocable })
-      } catch { continue }
+      const read = readSkillFileSync(path, workspace)
+      if (read === undefined) continue
+      const parsed = parseSkill(read.raw)
+      if (parsed === undefined) continue
+      const prior = chosen.get(parsed.name)
+      if (prior === undefined || rank < prior.rank) chosen.set(parsed.name, { name: parsed.name, description: parsed.description, rank, modelInvocable: parsed.invocation.modelInvocable })
     }
   } catch { /* unreadable roots are unavailable, not fatal */ }
 }

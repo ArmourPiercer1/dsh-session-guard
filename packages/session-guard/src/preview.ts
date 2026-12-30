@@ -80,6 +80,8 @@ export function previewConfig(config: GuardConfig, availability?: SandboxAvailab
     : config.fallback === 'multiple'
       ? `当前仅可查看：发现多个权限配置文件（${config.policyFiles.join('、')}）。请在右侧栏选择要使用的配置文件。`
       : `当前仅可查看：policy.active 选择无效。请在右侧栏选择配置文件（${config.policyFiles.join('、')}）。`]
+  const externalLines = config.externals.map(entry =>
+    `- ${entry.name}：${verdictText(entry.mode)}${entry.available ? '' : '（当前不可用）'}${entry.fingerprint === undefined ? '' : `；定义摘要：${entry.fingerprint.slice(0, 16)}`}`)
   const lines = [
     '会话守卫配置预览', `规则来源：${config.source}`,
     ...fallback,
@@ -90,12 +92,16 @@ export function previewConfig(config: GuardConfig, availability?: SandboxAvailab
     ...(permissions.length > 0 ? permissions : ['- 无']),
     '未列出的工具、未声明的效果以及无能力支持的效果一律拒绝。',
     '',
+    '外部工具',
+    ...(externalLines.length > 0 ? externalLines : ['- 无（未配置额外插件工具或 MCP 工具）']),
+    '',
     '执行依赖',
     ...(dependencies.length > 0 ? dependencies : ['- 无（未选择可启动进程的工具）']),
     '',
     '限制',
     `- 强制保护：读取与写入 ${guardDir} 及其子树一律拒绝，任何 allow 都不能覆盖。`,
     '- 工作区外读写一律拒绝；标为“需批准”的路径或执行由用户在单次调用前批准。',
+    '- 外部工具只按工具名整体 allow/ask/deny；Guard 不分析其内部文件、网络、进程或凭据副作用。只有配置且当前可用的工具会发布；可用性或定义摘要变化会要求重新确认。',
     '- Web 仅按已选 Web 工具的 allow/ask/deny 生效，不限制其他进程、终端或模型网络。', '- 执行权限仅由已选 grep、bash 的实际能力推导；能力缺失或未选择时拒绝。',
     '- 本预览只描述当前配置与依赖，不代替执行层对身份、版本和真实对象的实时核验。',
   ]
@@ -110,6 +116,7 @@ export function previewConfig(config: GuardConfig, availability?: SandboxAvailab
       tool.capability.runtime ? [sorted(tool.capability.runtime.read), sorted(tool.capability.runtime.write)] : null,
       read, write, askRead, askWrite, execute, web,
     ]),
+    ...(config.externals.length === 0 ? [] : [config.externals.map(entry => [entry.name, entry.mode])]),
   ])
   const digest = createHash('sha256').update(payload ?? '').digest('hex')
   return Object.freeze({ text: lines.join('\n'), digest })

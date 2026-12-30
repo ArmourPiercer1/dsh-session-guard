@@ -9,7 +9,7 @@ import {
 } from '@dsh-session-guard/dsh-adapter'
 import { authorizeWeb, sandboxAvailability } from '@dsh-session-guard/execution'
 import type { Capability, Context, ToolKey } from '@dsh-session-guard/policy'
-import { readConfigCandidate, readPolicyProbe, readPolicySelection, readSelectedConfig, type GuardConfig } from './config.ts'
+import { externalToolFingerprint, readConfigCandidate, readPolicyProbe, readPolicySelection, readSelectedConfig, withExternalAvailability, type ExternalToolAvailability, type GuardConfig } from './config.ts'
 import { previewConfig, type SandboxAvailability } from './preview.ts'
 import { createGuardTrust, type Challenge, type GuardTrustDetails, type TrustMode, type TrustScope } from './trust.ts'
 import { createGuardSessionService } from './service.ts'
@@ -174,7 +174,7 @@ function configIdentity(config: GuardConfig): string {
   const subject = config.context.subject
   const identity = JSON.stringify([
     subject.host, subject.session, subject.product, config.context.workspace,
-    config.rootId, config.sourceId, config.digest, config.tools,
+    config.rootId, config.sourceId, config.digest, config.tools, config.externals.map(entry => [entry.name, entry.mode]),
   ])
   if (identity === undefined) throw new Error('guard configuration identity is invalid')
   return identity
@@ -186,6 +186,16 @@ function configuredCapabilities(deps: GuardActivationDeps): Capability[] {
   if (deps.programs?.bash) configured.push(deps.programs.bash.capability)
   return configured
 }
+function observedExternalTools(host: Host, agent: Agent, config: GuardConfig): readonly ExternalToolAvailability[] {
+  const observed: ExternalToolAvailability[] = []
+  for (const entry of config.externals) {
+    let definition: unknown
+    try { definition = host.tools.get(entry.name, agent) } catch { definition = undefined }
+    if (definition === undefined || definition === null) continue
+    observed.push(Object.freeze({ name: entry.name, fingerprint: externalToolFingerprint(definition) }))
+  }
+  return Object.freeze(observed)
+}
 function readAuthoritative(
   host: Host, agent: Agent, id: string, deps: GuardActivationDeps, generation: number, revision: number,
   cache?: { key?: string; config?: GuardConfig },
@@ -195,16 +205,18 @@ function readAuthoritative(
   if (!presetMatches(host, agent, id)) throw new Error('guard preset is not composed for this session')
   const subject = Object.freeze({ host: deps.hostId, session: agent.session.id, generation, product: 'guard' as const })
   const context: Context = Object.freeze({ workspace, revision, subject })
-  const key = `${generation}\0${revision}\0${readPolicyProbe(workspace)}`
-  if (cache !== undefined && cache.key === key && cache.config !== undefined) return cache.config
+  const baseKey = `${generation}\0${revision}\0${readPolicyProbe(workspace)}`
+  if (cache !== undefined && cache.config !== undefined && cache.key === baseKey) return cache.config
   const config = readSelectedConfig(context, configuredCapabilities(deps))
-  assertSupported(config, deps.programs)
+  if (config.externals.length > 0 && id === MANAGED_PRESET_ID) throw new Error('external tools are not supported by the managed Guard preset')
+  const prepared = withExternalAvailability(config, observedExternalTools(host, agent, config))
+  assertSupported(prepared, deps.programs)
   if (cache !== undefined) {
-    cache.key = key
-    cache.config = config
+    cache.key = baseKey
+    cache.config = prepared
   }
   // The old lease can still mask tools. The new lease verifies live definitions after detach.
-  return config
+  return prepared
 }
 
 function makeEntry(
@@ -256,9 +268,20 @@ function makeEntry(
   const acquire = (config: GuardConfig): void => {
     detach()
     const token = ++epoch
+    const external = []
+    for (const entry of config.externals) {
+      let definition: unknown
+      if (entry.available) {
+        try { definition = host.tools.get(entry.name, agent) } catch { definition = undefined }
+        if (definition !== undefined && definition !== null &&
+            (entry.fingerprint === undefined || externalToolFingerprint(definition) !== entry.fingerprint)) definition = undefined
+      }
+      external.push(Object.freeze({ name: entry.name, mode: entry.mode, ...(definition === undefined || definition === null ? {} : { definition }) }))
+    }
     confirmed = config
     const binding: GuardBinding = Object.freeze({
       context: config.context, snapshot: config.bodySnapshot, approvalSnapshot: config.snapshot, key: READ_KEY, service: SERVICE, web: WEB_KEYS,
+      ...(external.length === 0 ? {} : { external: Object.freeze(external) }),
       current: () => token === epoch && acquired && current(false),
     })
     let resolved = false
@@ -340,7 +363,9 @@ function makeEntry(
     const subject = Object.freeze({ host: deps.hostId, session: agent.session.id, generation: base?.generation ?? generation, product: 'guard' as const })
     const context: Context = Object.freeze({ workspace, revision, subject })
     const selection = readPolicySelection(workspace)
-    const config = readConfigCandidate(context, configuredCapabilities(deps), content, selection.active)
+    const candidate = readConfigCandidate(context, configuredCapabilities(deps), content, selection.active)
+    if (candidate.externals.length > 0 && registration.id === MANAGED_PRESET_ID) throw new Error('external tools are not supported by the managed Guard preset')
+    const config = withExternalAvailability(candidate, observedExternalTools(host, agent, candidate))
     assertSupported(config, deps.programs)
     const preview = previewConfig(config, (deps.sandbox ?? sandboxAvailability)())
     return Object.freeze({ preview: preview.text, previewDigest: preview.digest, configDigest: config.digest, revision })

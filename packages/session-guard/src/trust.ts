@@ -99,9 +99,12 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
     // A matching workspace trust row is still not adopted without the human
     // choosing it here; that avoids a silent scope upgrade.
     const keepSession = active?.scope === 'session' && same(active.binding, next.binding)
+    const manualOpaque = next.config.externals.length > 0
     if (state.trusted) {
       if (active?.scope === 'workspace' && same(active.binding, next.binding) && active.revision === state.revision) return undefined
-      if (!keepSession) {
+      // Opaque tools require a fresh human confirmation on every activation.
+      // The persisted workspace row may be reused only after that confirmation.
+      if (!keepSession && (!manualOpaque || configured)) {
         if (active !== undefined) stopActive()
         active = Object.freeze({ config: next.config, binding: next.binding, revision: state.revision, scope: 'workspace' })
         configured = true
@@ -481,6 +484,7 @@ function createTrustStore(homeInput: string, userId: string): Readonly<{
       try {
         assertOpen()
         if (!Number.isSafeInteger(expected) || expected < 0) dbFail('trust store revision is invalid')
+        inspectionCache = undefined
         return dbApproveState(home, makeKey(config, digest), expected)
       } catch (error) { return dbSanitize(error) }
     },

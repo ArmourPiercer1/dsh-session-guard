@@ -93,9 +93,13 @@ export type Host = {
   on(event:'agent/disposed', handler:(event:{agent:Agent})=>unknown):()=>void
   on(event:'dispose', handler:()=>void|Promise<void>):()=>void
 }
+export type ExternalToolBinding = Readonly<{
+  name:string; mode:'allow' | 'ask' | 'deny'; definition?:object
+}>
 export type Binding = Readonly<{
   context:Context; snapshot:Snapshot; approvalSnapshot?: Snapshot; key:ToolKey; service:string
   web?: Readonly<Partial<Record<WebName,ToolKey>>>
+  external?: readonly ExternalToolBinding[]
   current?: ()=>boolean
 }>
 export type Registration = Readonly<{

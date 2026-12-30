@@ -10,7 +10,13 @@ const POLICY_FILE = 'policy.yaml'
 const POLICY_SELECTION_FILE = 'policy.active'
 const POLICY_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:yaml|yml)$/
 const LAUNCH_TOOLS = new Set(['grep', 'glob', 'bash'])
-const TOP_KEYS = new Set(['version', 'sandboxBackend', 'tools'])
+const TOP_KEYS = new Set(['version', 'sandboxBackend', 'tools', 'externalTools'])
+const EXTERNAL_NAME = /^[A-Za-z0-9_-]{1,64}$/
+const MAX_EXTERNAL_TOOLS = 256
+const MAX_EXTERNAL_PER_MCP_SERVER = 16
+const MCP_TOOL_SERVER = /^mcp__([A-Za-z0-9_-]{1,32})__/
+const FIXED_TOOL_NAMES = new Set(['read', 'write', 'edit', 'bash', 'grep', 'glob', 'web_search', 'web_fetch', 'read_script', 'structured_output', 'skill'])
+const MANAGED_COLLABORATION_NAME = /^(team_[a-z0-9_]+|wait_agent)$/
 const TOOL_KEYS = new Set(['read', 'write', 'web', 'execute'])
 const PATH_KEYS = new Set(['allow', 'deny', 'ask', 'default'])
 const PROTECTED: PathRule = { allow: ['.'], deny: [POLICY_DIR], default: 'deny' }
@@ -23,6 +29,47 @@ export type PolicySelection = Readonly<{
   active?: string
   reason?: PolicyFallbackReason
 }>
+export type ExternalToolMode = 'allow' | 'ask' | 'deny'
+export type ExternalToolPolicy = Readonly<{
+  name: string
+  mode: ExternalToolMode
+  available: boolean
+  /** Digest of the model-facing definition observed at config read; not code provenance. */
+  fingerprint?: string
+}>
+export type ExternalToolAvailability = Readonly<{ name: string; fingerprint: string }>
+const EXTERNAL_MODES = new Set<ExternalToolMode>(['allow', 'ask', 'deny'])
+
+/** Fingerprint a host tool's model-facing definition. Execution code is outside this digest. */
+export function externalToolFingerprint(definition: unknown): string {
+  if (definition === null || typeof definition !== 'object' || Array.isArray(definition)) fail('externalTools', 'external tool definition is invalid')
+  const value = definition as { name?: unknown; description?: unknown; parameters?: unknown; output?: { schema?: unknown } }
+  if (typeof value.name !== 'string' || !EXTERNAL_NAME.test(value.name)) fail('externalTools', 'external tool definition has an invalid name')
+  let payload: string | undefined
+  try {
+    payload = JSON.stringify([value.name, typeof value.description === 'string' ? value.description : '', value.parameters ?? null, value.output?.schema ?? null])
+  } catch { fail('externalTools', 'external tool definition is not serializable') }
+  if (payload === undefined) fail('externalTools', 'external tool definition is not serializable')
+  return createHash('sha256').update(payload).digest('hex')
+}
+
+/** Attach observed availability/fingerprints to the configured external tool map. */
+export function withExternalAvailability(config: GuardConfig, observed: readonly ExternalToolAvailability[]): GuardConfig {
+  if (config.externals.length === 0) return config
+  const byName = new Map<string, string>()
+  for (const item of observed) {
+    if (typeof item.name !== 'string' || typeof item.fingerprint !== 'string' || !item.name.length || !item.fingerprint.length) fail('externalTools', 'invalid external tool observation')
+    if (byName.has(item.name)) fail('externalTools', 'duplicate external tool observation')
+    byName.set(item.name, item.fingerprint)
+  }
+  const externals = config.externals.map(entry => {
+    const fingerprint = byName.get(entry.name)
+    return fingerprint === undefined
+      ? Object.freeze({ name: entry.name, mode: entry.mode, available: false })
+      : Object.freeze({ name: entry.name, mode: entry.mode, available: true, fingerprint })
+  })
+  return Object.freeze({ ...config, externals: Object.freeze(externals) })
+}
 
 export type GuardConfig = Readonly<{
   context: Context; rootId: string; sourceId: string; digest: string
@@ -35,6 +82,8 @@ export type GuardConfig = Readonly<{
   policyFile?: string
   policyFiles: readonly string[]
   fallback?: PolicyFallbackReason
+  /** Explicit whole-tool modes for host tools that Guard does not implement or analyze. */
+  externals: readonly ExternalToolPolicy[]
 }>
 
 type RuleDraft = { read?: PathRule; write?: PathRule; execute?: Verdict; web?: Verdict }
@@ -133,6 +182,28 @@ function readSource(workspace: string, policyFile: string = POLICY_FILE): Source
     closeQuietly(dirFd)
     closeQuietly(rootFd)
   }
+}
+
+function parseExternalTools(value: unknown): readonly { name: string; mode: ExternalToolMode; available: boolean }[] {
+  if (value === undefined) return Object.freeze([])
+  if (!(value instanceof Map)) fail('policy.externalTools', 'use a mapping of external tool names to allow, ask, or deny')
+  const entries: { name: string; mode: ExternalToolMode; available: boolean }[] = []
+  const perServer = new Map<string, number>()
+  if (value.size > MAX_EXTERNAL_TOOLS) fail('policy.externalTools', `use at most ${MAX_EXTERNAL_TOOLS} external tools`)
+  for (const [rawName, rawMode] of value) {
+    if (typeof rawName !== 'string' || !EXTERNAL_NAME.test(rawName)) fail('policy.externalTools', 'use tool names matching [A-Za-z0-9_-]{1,64}')
+    if (FIXED_TOOL_NAMES.has(rawName) || MANAGED_COLLABORATION_NAME.test(rawName)) fail(`policy.externalTools.${rawName}`, 'use a native Guard tool section or a Guard-owned skill/Officer/managed tool instead of an external override')
+    if (rawMode !== 'allow' && rawMode !== 'ask' && rawMode !== 'deny') fail(`policy.externalTools.${rawName}`, 'use allow, ask, or deny')
+    const server = MCP_TOOL_SERVER.exec(rawName)?.[1]
+    if (server !== undefined) {
+      const count = (perServer.get(server) ?? 0) + 1
+      if (count > MAX_EXTERNAL_PER_MCP_SERVER) fail('policy.externalTools', `use at most ${MAX_EXTERNAL_PER_MCP_SERVER} tools per MCP server (${server})`)
+      perServer.set(server, count)
+    }
+    entries.push({ name: rawName, mode: rawMode as ExternalToolMode, available: false })
+  }
+  entries.sort((left, right) => compareText(left.name, right.name))
+  return Object.freeze(entries)
 }
 
 function parsePolicy(text: string): ReadonlyMap<unknown, unknown> {
@@ -554,7 +625,8 @@ export function writePolicyDocument(workspace: string, expected: PolicyVersion, 
 function compileConfigFromSource(frozenContext: Context, registry: readonly Capability[], source: SourceRead): GuardConfig {
   const workspace = frozenContext.workspace
   const doc = parsePolicy(source.text)
-  onlyKeys(doc, TOP_KEYS, 'policy', 'use only version, sandboxBackend, and tools')
+  onlyKeys(doc, TOP_KEYS, 'policy', 'use only version, sandboxBackend, tools, and externalTools')
+  const externals = parseExternalTools(doc.get('externalTools'))
   if (doc.get('version') !== 1) fail('policy.version', 'set version to the integer 1')
   let backend: Backend = 'landlock'
   if (doc.has('sandboxBackend')) {
@@ -591,6 +663,7 @@ function compileConfigFromSource(frozenContext: Context, registry: readonly Capa
     ...(source.policyFile === undefined ? {} : { policyFile: source.policyFile }),
     policyFiles: Object.freeze(source.policyFiles ?? (source.policyFile === undefined ? [] : [source.policyFile])),
     ...(source.fallback === undefined ? {} : { fallback: source.fallback }),
+    externals,
   })
 }
 

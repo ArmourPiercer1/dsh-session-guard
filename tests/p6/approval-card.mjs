@@ -66,6 +66,8 @@ externalTools:
   card_ask: ask
   card_ask_repeat: ask
   card_deny: deny
+  mcp__card0__echo: ask
+  mcp__card0__label: allow
 skills:
   card-skill: ask
   card-skill-deny: deny
@@ -77,6 +79,8 @@ skills:
 
   const markerLog = join(EVIDENCE, 'card-tools.jsonl')
   const observerLog = join(EVIDENCE, 'card-observer.jsonl')
+  const mcpCallLog = join(EVIDENCE, 'mcp-call.jsonl')
+  const mcpMountLog = join(EVIDENCE, 'mcp-mount.jsonl')
   const answererLog = join(EVIDENCE, 'answerer.jsonl')
   const modePath = join(EVIDENCE, 'answer-mode.txt')
   writeFileSync(modePath, 'pass\n')
@@ -111,7 +115,18 @@ skills:
       name: '${pathToFileURL(join(process.cwd(), 'tests', 'p6', 'plugins', 'card-observer.mjs')).href}'
       config:
         log: '${observerLog}'
-        watch: [skill, card_allow, card_ask, card_ask_repeat, card_deny]
+        watch: [skill, card_allow, card_ask, card_ask_repeat, card_deny, mcp__card0__echo]
+    - id: p6-mcp-mount
+      name: '${pathToFileURL(join(process.cwd(), 'tests', 'p6', 'plugins', 'mcp-mount.mjs')).href}'
+      config:
+        count: 1
+        toolCounts: [2]
+        prefix: card
+        cwd: '${workspace}'
+        clientPath: '${join(process.cwd(), 'tests', 'homes', 'p0', 'install', 'node_modules', '@deepseek-ai', 'dsh-mcp-client', 'lib', 'index.js')}'
+        serverPath: '${join(process.cwd(), 'tests', 'p6', 'plugins', 'mcp-server.mjs')}'
+        serverLog: '${mcpCallLog}'
+        log: '${mcpMountLog}'
     - id: p2-approval-answerer
       name: '${pathToFileURL(join(process.cwd(), 'tests', 'p2', 'plugins', 'approval-answerer.mjs')).href}'
       config:
@@ -122,6 +137,8 @@ skills:
   writeFileSync(script, JSON.stringify({
     contextWindow: 100000,
     rules: [
+      { contains: 'P6-CARD-MCP-REJECT', responses: [{ tool: 'mcp__card0__echo', args: { text: 'mcp-reject' } }, { text: 'p6 card mcp reject done' }] },
+      { contains: 'P6-CARD-MCP-ALLOW', responses: [{ tool: 'mcp__card0__echo', args: { text: 'mcp-allow' } }, { text: 'p6 card mcp allow done' }] },
       { contains: 'P6-CARD-LONG-TEXT', responses: [{ tool: 'card_ask', args: { marker: 'LONG_MARK_' + 'X'.repeat(2000) } }, { text: 'p6 card long text done' }] },
       { contains: 'P6-CARD-SAFE-TEXT', responses: [{ tool: 'card_ask', args: { marker: 'P6_SAFE\u202e\nLINE' } }, { text: 'p6 card safe text done' }] },
       { contains: 'P6-CARD-UNAVAILABLE', responses: [{ tool: 'skill', args: { name: 'card-skill' } }, { text: 'p6 card unavailable done' }] },
@@ -143,6 +160,7 @@ skills:
   page.on('pageerror', error => check('p6-card-browser-uncaught-error', false, error.message))
   await page.goto(web.launchUrl, { waitUntil: 'load', timeout: 30_000 })
   await wait(1500)
+  await wait(2000)
   const cont = page.getByRole('button', { name: /Continue/i })
   if (await cont.count()) { await cont.first().click(); await wait(400) }
   await page.getByRole('button', { name: /Standard mode|受限会话/i }).first().click(); await wait(300)
@@ -258,6 +276,25 @@ skills:
   await longCard.card.getByRole('button', { name: /^(Reject|拒绝)$/i }).click()
   await done('p6 card long text done')
   check('p6-card-long-text-no-execution', !logLines(markerLog).some(entry => entry.event === 'execute' && typeof entry.marker === 'string' && entry.marker.startsWith('LONG_MARK_')))
+
+  // Real MCP ask card: Allow reaches the MCP server; Reject does not.
+  const mcpCallsBefore = logLines(mcpCallLog).filter(entry => entry.event === 'call').length
+  await send('P6-CARD-MCP-ALLOW')
+  const mcpCard = await nextCard()
+  check('p6-card-mcp-card-shows-tool', /mcp__card0__echo/.test(mcpCard.text) && /external tool|外部工具/i.test(mcpCard.text), mcpCard.text)
+  assert.equal(logLines(mcpCallLog).some(entry => entry.event === 'call' && entry.label === 'card0' && entry.name === 'echo' && entry.args?.text === 'mcp-allow'), false, 'MCP call must not run before Allow')
+  await mcpCard.card.getByRole('button', { name: /Allow once|允许一次/i }).click()
+  await done('p6 card mcp allow done')
+  check('p6-card-mcp-allow-executes', logLines(mcpCallLog).some(entry => entry.event === 'call' && entry.label === 'card0' && entry.name === 'echo' && entry.args?.text === 'mcp-allow'), JSON.stringify(logLines(mcpCallLog).slice(-3)))
+  const mcpResult = logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'mcp__card0__echo' && entry.isError === false).at(-1)
+  check('p6-card-mcp-allow-result', mcpResult?.text?.includes('P6_MCP_ECHO:card0:mcp-allow') === true, JSON.stringify(mcpResult))
+  await send('P6-CARD-MCP-REJECT')
+  const mcpReject = await nextCard()
+  await mcpReject.card.getByRole('button', { name: /^(Reject|拒绝)$/i }).click()
+  await done('p6 card mcp reject done')
+  check('p6-card-mcp-reject-no-execute', logLines(mcpCallLog).some(entry => entry.event === 'call' && entry.label === 'card0' && entry.name === 'echo' && entry.args?.text === 'mcp-reject') === false)
+  const mcpRequests = logLines(answererLog).filter(entry => entry.event === 'request' && entry.tool === 'mcp__card0__echo')
+  check('p6-card-mcp-answerer-saw-it', mcpRequests.length >= 2 && mcpRequests.every(entry => entry.mode === 'pass'), JSON.stringify(mcpRequests.map(entry => entry.mode)))
 
   const requests = logLines(answererLog).filter(entry => entry.event === 'request')
   const externalRequest = requests.find(entry => entry.tool === 'card_ask' && entry.mode === 'pass')

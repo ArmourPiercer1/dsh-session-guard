@@ -21,7 +21,7 @@ externalTools:
 最多 256 个外部工具条目；每个 MCP server 名称前缀最多 16 个工具。超出限制时策略解析失败并保留诊断，不会静默截断。没有通配符。
 
 - 键必须是 `[A-Za-z0-9_-]{1,64}`，且不能覆盖 Guard 自己控制的 native 工具名；模式只能是 `allow`、`ask`、`deny`。没有通配符。
-- 未列出的外部工具默认拒绝。允许列出一个当前尚不存在的工具；它在预览中标为“当前不可用”，不会被发布。失败 MCP 服务的工具属于这种状态。外部工具 ask 的真实宿主审批卡已由 [approval-card.md](approval-card.md) 覆盖；MCP ask 的真实卡仍未覆盖。
+- 未列出的外部工具默认拒绝。允许列出一个当前尚不存在的工具；它在预览中标为“当前不可用”，不会被发布。失败 MCP 服务的工具属于这种状态。外部工具与 MCP ask 的真实宿主审批卡已由 [approval-card.md](approval-card.md) 覆盖；120 秒超时/Officer 同卡并存仍未覆盖。
 - 外部工具的模式是整次调用的模式，Guard 不会把 `read`/`write`/`execute`/路径规则应用到不透明工具，也不会从 MCP 注释推断效果。
 
 ## 生效与信任
@@ -41,7 +41,7 @@ externalTools:
 ## 明确未做
 
 - 工作区技能已由 [skills.md](skills.md) 独立接入；本外部工具段仍不包含技能，`skill` 名称保留给 Guard 自有技能工具。
-- ask 频率限制、按 server/工具的秒级限流、MCP ask 真实审批卡与更细的外部工具效果展示；外部工具总数/每 MCP server 上限已实现并有单元断言。
+- ask 频率限制、按 server/工具的秒级限流、120 秒超时/Officer 同卡并存、更细的外部工具效果展示与远程 session-expiry replay；外部工具总数/每 MCP server 上限已实现并有单元断言。
 - `exec.host` 目标宿主调用的完整 Guard 语义、更细的外部工具效果展示、MCP 重连失败/重连耗尽与工具列表动态变化的完整订阅语义；成功重连与 re-pin 的最小用例见 [reconnect.md](reconnect.md)。
 - 受管 Team 预设的外部工具能力；该预设暂时拒绝 `externalTools`。
 

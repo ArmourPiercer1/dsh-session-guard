@@ -19,7 +19,10 @@ export async function apply(ctx, config = {}) {
     const serverName = `${config.prefix ?? 'poc'}${index}`
     const options = mcp.Config({
       transport: 'stdio', serverName, command: process.execPath, args: [serverPath, serverName],
-      env: { P6_MCP_TOOL_COUNT: String(config.toolCounts?.[index] ?? config.toolCount ?? 2) }, cwd: config.cwd,
+      env: {
+        P6_MCP_TOOL_COUNT: String(config.toolCounts?.[index] ?? config.toolCount ?? 2),
+        ...(config.serverLog === undefined ? {} : { P6_MCP_LOG: config.serverLog }),
+      }, cwd: config.cwd,
       toolCallTimeoutMs: 5000, startupTimeoutMs: 5000, closeTimeoutMs: 2000,
       failOnStartupError: false, reconnect: { enabled: false },
     })

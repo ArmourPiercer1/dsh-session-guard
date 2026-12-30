@@ -518,7 +518,26 @@ export function apply(ctx: Lifecycle, pluginConfig?: unknown) {
     }
     const officerCancel = (sessionId: string): void => { officerHub?.cancelSession(sessionId) }
     const reportOfficer: Host['reportOfficer'] = report => { officerHub?.reportAsk(report) }
-    activation = await activateGuard(host, { ...(programs ? { programs } : {}), home, user: String(uid), hostId: randomUUID(), workspaces: () => registry.list(), askOfficer, officerCancel, reportOfficer })
+    // POC-ONLY / DO NOT MERGE. The dual-provider experiment needs one preset
+    // that carries Guard's reader plus a second, tools-only provider. This
+    // configuration hook is branch-local and must not ship: a product API
+    // needs an explicit consumer/trust contract before a second tool owner is
+    // admitted to a Guard session.
+    const poc = (() => {
+      if (!record(pluginConfig) || !record(pluginConfig.pocDual)) return undefined
+      const value = pluginConfig.pocDual
+      const id = value.id
+      const name = value.name
+      const plugins = value.plugins
+      const tools = value.tools
+      if (typeof id !== 'string' || !id || (name !== undefined && typeof name !== 'string')) throw new Error('PoC preset id is invalid')
+      if (!Array.isArray(plugins) || !Array.isArray(tools) || !tools.every(tool => typeof tool === 'string')) throw new Error('PoC preset rows are invalid')
+      return { id, ...(name === undefined ? {} : { name }), plugins, tools }
+    })()
+    const registration = poc === undefined
+      ? undefined
+      : await registerPreset(host, 'guard', authorizeWeb, programs, askOfficer, reportOfficer, poc)
+    activation = await activateGuard(host, { ...(programs ? { programs } : {}), home, user: String(uid), hostId: randomUUID(), workspaces: () => registry.list(), askOfficer, officerCancel, reportOfficer }, registration)
     if (active.get(ctx) !== incarnation) { await activation.close(); return }
     const configured = pluginConfig === undefined ? undefined : (record(pluginConfig) ? pluginConfig.officer : undefined)
     const askConfig = pluginConfig === undefined ? undefined : (record(pluginConfig) ? pluginConfig.officerAsk : undefined)

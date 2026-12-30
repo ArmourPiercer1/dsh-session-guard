@@ -11,6 +11,17 @@ type Failure = { failed: boolean; error: unknown }
 type Claim = Readonly<{ builtins: Record<string, unknown>; key: string; provider: object }>
 type Condition = () => boolean
 
+// POC-ONLY / DO NOT MERGE. Dual-provider experiment options. They let a
+// test-only preset add a second, tools-only provider next to Guard's reader
+// and declare the tools Guard must pass through. Product code must not expose
+// this without a reviewed consumer boundary.
+export type PocPresetOptions = Readonly<{
+  id?: string
+  name?: string
+  plugins?: readonly unknown[]
+  tools?: readonly string[]
+}>
+
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -156,7 +167,7 @@ function removeBuiltin(claim: Claim | undefined): void {
   if (!claim) return
   if (claim.builtins[claim.key] === claim.provider) delete claim.builtins[claim.key]
 }
-function presetDefinition(id: string, name: string, providerKey: string, withWeb: boolean, builtins: Record<string, unknown>, programs: Installation | undefined, backendType: string): unknown {
+function presetDefinition(id: string, name: string, providerKey: string, withWeb: boolean, builtins: Record<string, unknown>, programs: Installation | undefined, backendType: string, extraPlugins: readonly unknown[] = []): unknown {
   const isolate = { fs: true, managedBinding: true, ...(withWeb ? { web: true } : {}) }
   const config = [
     ...(programs?.bash ? [{ id: 'terminals', name: builtins.terminal ? 'cordis:terminal' : '@deepseek-ai/dsh-terminal' }] : []),
@@ -175,7 +186,7 @@ function presetDefinition(id: string, name: string, providerKey: string, withWeb
       group: true,
       isolate: { ...isolate, ...((programs?.grep || programs?.glob) ? { subprocess: true } : {}), ...(programs?.bash ? { terminals: true } : {}) },
       config,
-    }],
+    }, ...extraPlugins],
   }
 }
 async function acquireNative(ctx: Host, id: string, programs?: Installation) {
@@ -220,9 +231,16 @@ function protectWeb(ctx: Host, web: Host['web']): () => Host['web'] {
   }
 }
 
-export async function registerPreset(ctx: Host, product: Product, authorizeWeb?: WebPolicy, programs?: Installation, askOfficer?: Host['askOfficer'], reportOfficer?: Host['reportOfficer']): Promise<Registration> {
-  const id = presetId(product)
-  const name = presetName(product)
+export async function registerPreset(ctx: Host, product: Product, authorizeWeb?: WebPolicy, programs?: Installation, askOfficer?: Host['askOfficer'], reportOfficer?: Host['reportOfficer'], poc?: PocPresetOptions): Promise<Registration> {
+  const id = poc?.id ?? presetId(product)
+  const name = poc?.name ?? presetName(product)
+  const extraPlugins = poc?.plugins ?? []
+  const extraTools = poc?.tools ?? []
+  if (!Array.isArray(extraPlugins) || !Array.isArray(extraTools)) throw new Error('invalid PoC preset options')
+  const reserved = new Set(['read', 'write', 'edit', 'grep', 'glob', 'bash', 'web_search', 'web_fetch'])
+  if (extraTools.some(tool => typeof tool !== 'string' || !tool || reserved.has(tool))) {
+    throw new Error('PoC extra tools must not overlap Guard capabilities')
+  }
   if (authorizeWeb !== undefined && typeof authorizeWeb !== 'function') throw new Error('invalid web policy')
   const withWeb = authorizeWeb !== undefined
   assertHost(ctx, withWeb)
@@ -268,7 +286,7 @@ export async function registerPreset(ctx: Host, product: Product, authorizeWeb?:
     tools: ctx.tools,
     on,
   }
-  const reader = createReader(readerHost, id, product, authorizeWeb, programs, backendType)
+  const reader = createReader(readerHost, id, product, authorizeWeb, programs, backendType, extraTools)
 
   let claim: Claim | undefined
   let unregister: Release | undefined
@@ -364,7 +382,7 @@ export async function registerPreset(ctx: Host, product: Product, authorizeWeb?:
     )
     claim = claimBuiltin(ctx, id, reader.provider)
     unregister = requireRelease(
-      await ctx.agentPresets.register(presetDefinition(id, name, claim.key, withWeb, claim.builtins, programs, backendType)),
+      await ctx.agentPresets.register(presetDefinition(id, name, claim.key, withWeb, claim.builtins, programs, backendType, extraPlugins)),
       'preset registration',
     )
     if (!open) throw new Error('registration disposed')

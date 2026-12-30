@@ -17,12 +17,12 @@ export function hostWebOf(ctx: Host): WebRoot | undefined {
 export function visibleMatches(
   ctx: Host, installed: ReadonlyMap<string, object>, native: { value: unknown } | undefined,
   agent: Agent, readVisible: boolean, webNames: readonly WebName[], commands: readonly string[],
-  creating = false,
+  creating = false, extraTools: readonly string[] = [],
 ): boolean {
   if (native === undefined) return false
   const visible = ctx.tools.getAll(agent)
   const actual = visible.map(tool => tool.name)
-  const expected = new Set<string>([...webNames, ...commands])
+  const expected = new Set<string>([...webNames, ...commands, ...extraTools])
   for (const name of commands) {
     if (!installed.has(name) || ctx.tools.get(name, agent) !== installed.get(name)) return false
   }

@@ -51,9 +51,10 @@ function quiet(value: unknown): void {
 }
 function proceed(value: unknown): unknown { return typeof value === 'function' ? (value as () => unknown)() : undefined }
 
-export function createReader(ctx: Host, id: string, product: Product, authorizeWeb?: WebPolicy, programs?: Installation, backendType = id): Reader {
+export function createReader(ctx: Host, id: string, product: Product, authorizeWeb?: WebPolicy, programs?: Installation, backendType = id, extraTools: readonly string[] = []): Reader {
   if (!id) throw new Error('invalid managed reader')
   if (authorizeWeb !== undefined && typeof authorizeWeb !== 'function') throw new Error('invalid web policy')
+  const passthrough = new Set(extraTools)
   const calls = webLifetime(), machines = nativeLifetime(programs)
   const approvals = new ApprovalBroker()
   const approvedCalls = new WeakSet<Execution>()
@@ -71,7 +72,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
 
   const { runtime, ordinary, handoff, handedOff, ours } = presetBinding(ctx, id, product, () => generation)
   function environment(agent: Agent, gen: Generation, readVisible: boolean, webNames: readonly WebName[], commands: readonly NativeName[]): boolean {
-    try { return runtime(agent, gen) && visibleMatches(ctx, installed, native, agent, readVisible, webNames, commands) } catch { return false }
+    try { return runtime(agent, gen) && visibleMatches(ctx, installed, native, agent, readVisible, webNames, commands, false, extraTools) } catch { return false }
   }
   function currentBinding(agent: Agent, lease: Lease): boolean {
     try {
@@ -362,6 +363,9 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
             ? undefined : 'managed program refused'
         }
         if (exec.name === READ) return lease.readVisible && !exec.host ? undefined : DENIED
+        // POC-ONLY pass-through: declared non-execution consumer tools are not
+        // Guard capabilities. They must never overlap the reserved names above.
+        if (passthrough.has(exec.name)) return undefined
         return 'managed tool not enabled'
       }
       const state = states.get(agent)
@@ -415,7 +419,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       machine = machines.open(binding, () => created !== undefined && currentBinding(agent, created))
       // rc31 restrict() applies only to inherited tools. Agent-owned tools are pinned separately.
       const pinned:NativeName[] = [...machine.programs, ...mutationsFor(binding)]
-      const expected = [...(readVisible ? [READ] : []), ...allowedWeb, ...pinned]
+      const expected = [...(readVisible ? [READ] : []), ...allowedWeb, ...pinned, ...extraTools]
       if (programs || authorizeWeb !== undefined || !readVisible || installed.has('write') || installed.has('edit')) {
         visibility = restrictVisibility(agent, expected)
         if (!visibility) {
@@ -425,7 +429,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       }
       // rc31 registers Web definitions on agent/created. Calls and pre-step
       // always require the complete set, even during initial setup.
-      if (!runtime(agent, gen) || !visibleMatches(ctx, installed, native, agent, readVisible, allowedWeb, pinned, creating)) refuse()
+      if (!runtime(agent, gen) || !visibleMatches(ctx, installed, native, agent, readVisible, allowedWeb, pinned, creating, extraTools)) refuse()
       let webTools: Map<WebName, unknown> | undefined
       if (!creating && authorizeWeb !== undefined) {
         webTools = new Map<WebName, unknown>()

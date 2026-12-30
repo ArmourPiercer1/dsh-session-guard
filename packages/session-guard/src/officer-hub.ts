@@ -42,6 +42,8 @@ export type OfficerHub = Readonly<{
   state(sessionId: string): OfficerHubState
   startManual(agent: Agent, request: Omit<OfficerReviewRequest, 'id'>): Readonly<{ ok: true; reviewId: string } | { ok: false; error: 'busy' | 'unavailable' }>
   startAsk(input: Parameters<NonNullable<Host['askOfficer']>>[0]): Promise<Readonly<{ decision: 'approve' | 'reject' | 'escalate'; reason?: string }> | undefined>
+  handles(tool: string): boolean
+  cancelSession(sessionId: string): void
   takeOver(sessionId: string, reviewId: string, decision: 'approve' | 'reject' | 'escalate'): boolean
   cancel(sessionId: string, reviewId: string): boolean
   dispose(): void
@@ -109,8 +111,10 @@ export function createOfficerHub(service: OfficerService, rawConfig: unknown): O
     try { return service.pending().some(entry => entry.parentSessionId === sessionId) } catch { return false }
   }
   const settle = (job: Job, decision: OfficerDecision): void => {
+    const source = decision.settledBy
+    if (source === 'error') { job.state = 'error'; job.error = decision.reason; job.decision = decision; job.finishedAt = Date.now(); if (job.settledBy === undefined) job.settledBy = 'system'; return }
     job.state = 'done'; job.decision = decision; job.finishedAt = Date.now()
-    if (job.settledBy === undefined) job.settledBy = decision.reason === 'timeout' ? 'system' : 'officer'
+    if (job.settledBy === undefined) job.settledBy = source === 'user' ? 'user' : source === 'officer' ? 'officer' : 'system'
   }
   const fail = (job: Job, error: unknown): void => {
     const text = message(error)
@@ -130,6 +134,7 @@ export function createOfficerHub(service: OfficerService, rawConfig: unknown): O
     delegatedTools: Object.freeze(Object.keys(config).sort()),
     ...(configError === undefined ? {} : { configError }),
   })
+  const handles = (tool: string): boolean => config[tool] !== undefined
   const startManual = (agent: Agent, request: Omit<OfficerReviewRequest, 'id'>): Readonly<{ ok: true; reviewId: string } | { ok: false; error: 'busy' | 'unavailable' }> => {
     if (pendingFor(agent.session.id)) return Object.freeze({ ok: false, error: 'busy' })
     const id = 'officer-ui-' + randomUUID()
@@ -163,6 +168,12 @@ export function createOfficerHub(service: OfficerService, rawConfig: unknown): O
       return Object.freeze({ decision: decision.decision, reason: decision.reason })
     } catch (error) { fail(job, error); return undefined }
   }
+  const cancelSession = (sessionId: string): void => {
+    for (const job of jobs.values()) {
+      if (job.parentSessionId !== sessionId || job.state !== 'running') continue
+      try { service.cancel(job.id) } catch {}
+    }
+  }
   const takeOver = (sessionId: string, reviewId: string, decision: 'approve' | 'reject' | 'escalate'): boolean => {
     const job = jobs.get(reviewId)
     if (job === undefined || job.parentSessionId !== sessionId || job.state !== 'running') return false
@@ -183,5 +194,5 @@ export function createOfficerHub(service: OfficerService, rawConfig: unknown): O
     for (const job of jobs.values()) if (job.state === 'running') { try { service.cancel(job.id) } catch {} }
     jobs.clear()
   }
-  return Object.freeze({ state, startManual, startAsk, takeOver, cancel, dispose })
+  return Object.freeze({ state, startManual, startAsk, handles, cancelSession, takeOver, cancel, dispose })
 }

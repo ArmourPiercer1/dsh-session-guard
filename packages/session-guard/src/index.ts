@@ -20,6 +20,7 @@ export type GuardActivationDeps = Readonly<{
   programs?: Installation
   sandbox?: () => SandboxAvailability
   askOfficer?: Host['askOfficer']
+  officerCancel?: (sessionId: string) => void
   workspaces(): readonly TrustedWorkspace[]
 }>
 export type GuardBinding = Binding & Readonly<{ current?: () => boolean }>
@@ -225,6 +226,7 @@ function makeEntry(
     if (!acquired) return
     acquired = false
     registration.revoke(agent)
+    try { deps.officerCancel?.(agent.session.id) } catch {}
   }
 
   const trust = createGuardTrust(deps.home, authoritative, detach, deps.user, deps.sandbox ?? sandboxAvailability)
@@ -508,12 +510,13 @@ export function apply(ctx: Lifecycle, pluginConfig?: unknown) {
     const programs = await preparePrograms(home)
     if (active.get(ctx) !== incarnation) return
     const askOfficer: Host['askOfficer'] = async input => {
-      if (officerHub === undefined) return undefined
+      if (officerHub === undefined || !officerHub.handles(input.tool)) return undefined
       let trustRevision: number | undefined
-      try { trustRevision = activation?.details(input.sessionId).trustRevision } catch { trustRevision = undefined }
+      try { trustRevision = activation?.details(input.sessionId).trustRevision } catch { return undefined }
       return officerHub.startAsk({ ...input, ...(trustRevision === undefined ? {} : { trustRevision }) })
     }
-    activation = await activateGuard(host, { ...(programs ? { programs } : {}), home, user: String(uid), hostId: randomUUID(), workspaces: () => registry.list(), askOfficer })
+    const officerCancel = (sessionId: string): void => { officerHub?.cancelSession(sessionId) }
+    activation = await activateGuard(host, { ...(programs ? { programs } : {}), home, user: String(uid), hostId: randomUUID(), workspaces: () => registry.list(), askOfficer, officerCancel })
     if (active.get(ctx) !== incarnation) { await activation.close(); return }
     const configured = pluginConfig === undefined ? undefined : (record(pluginConfig) ? pluginConfig.officer : undefined)
     const askConfig = pluginConfig === undefined ? undefined : (record(pluginConfig) ? pluginConfig.officerAsk : undefined)
@@ -555,7 +558,7 @@ export function guardClient(load: (id: string) => unknown): {
   type EditorCandidate = CandidateReply & { content: string; baseline: string }
   type SaveOutcome = 'saved' | 'stale' | 'invalid' | 'unavailable'
   type SaveReply = { outcome: SaveOutcome; reason?: string | undefined }
-  type OfficerDecisionView = { decision: 'approve' | 'reject' | 'escalate'; reason: string; evidence: readonly string[]; uncertainties: readonly string[] }
+  type OfficerDecisionView = { decision: 'approve' | 'reject' | 'escalate'; reason: string; evidence: readonly string[]; uncertainties: readonly string[]; settledBy?: 'officer' | 'user' | 'timeout' | 'error' }
   type OfficerAskView = { askId: string; tool: string; summary: string; reason: string; effects: readonly string[]; policyRevision: number; trustRevision?: number; allowedPaths: readonly string[]; checkItems: readonly string[] }
   type OfficerEntry = { id: string; kind: 'manual' | 'ask'; title: string; state: 'running' | 'done' | 'error' | 'cancelled'; startedAt: number; decision?: OfficerDecisionView; error?: string; settledBy?: 'officer' | 'user' | 'system'; ask?: OfficerAskView }
   type OfficerReply = { entries: readonly OfficerEntry[]; delegatedTools: readonly string[]; configError?: string }
@@ -658,8 +661,10 @@ export function guardClient(load: (id: string) => unknown): {
         const decision = raw.decision
         if (!isRecord(decision) || (decision.decision !== 'approve' && decision.decision !== 'reject' && decision.decision !== 'escalate') ||
             typeof decision.reason !== 'string' || !Array.isArray(decision.evidence) || !decision.evidence.every(item => typeof item === 'string') ||
-            !Array.isArray(decision.uncertainties) || !decision.uncertainties.every(item => typeof item === 'string')) return null
-        entry.decision = { decision: decision.decision, reason: decision.reason, evidence: [...decision.evidence] as string[], uncertainties: [...decision.uncertainties] as string[] }
+            !Array.isArray(decision.uncertainties) || !decision.uncertainties.every(item => typeof item === 'string') ||
+            (decision.settledBy !== undefined && decision.settledBy !== 'officer' && decision.settledBy !== 'user' && decision.settledBy !== 'timeout' && decision.settledBy !== 'error')) return null
+        entry.decision = { decision: decision.decision, reason: decision.reason, evidence: [...decision.evidence] as string[], uncertainties: [...decision.uncertainties] as string[],
+          ...(decision.settledBy === undefined ? {} : { settledBy: decision.settledBy }) }
       }
       entries.push(entry)
     }
@@ -892,17 +897,16 @@ export function guardClient(load: (id: string) => unknown): {
       if (entry.state === 'running') return t.officerReviewing
       if (entry.state === 'cancelled') return t.officerCancelled
       if (entry.state === 'error') return t.officerFailed
-      if (entry.decision?.reason === 'timeout') return t.officerExpired
+      if (entry.decision?.settledBy === 'timeout') return t.officerExpired
       return entry.decision?.decision === 'approve' ? t.officerApproved : entry.decision?.decision === 'reject' ? t.officerRejected : t.officerEscalated
     }
     function officerReason(entry: OfficerEntry): string {
       if (entry.state === 'cancelled') return t.officerCancelled
       if (entry.state === 'error') return entry.error ?? t.officerFailed
       if (entry.decision === undefined) return ''
-      if (entry.decision.reason === 'timeout') return t.officerExpired
-      if (entry.decision.reason === 'human-takeover') return t.officerHuman
-      if (entry.decision.reason === 'officer-error') return t.officerFailed
-      if (entry.decision.reason === 'officer-unavailable') return t.officerError
+      if (entry.decision.settledBy === 'timeout') return t.officerExpired
+      if (entry.decision.settledBy === 'user') return t.officerHuman
+      if (entry.decision.settledBy === 'error') return t.officerFailed
       return entry.decision.reason
     }
     async function openEditor(): Promise<void> {

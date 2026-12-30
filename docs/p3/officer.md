@@ -42,7 +42,7 @@ Officer 只把结构化决定（`decision`/`reason`/`evidence`/`uncertainties`�
 
 所有成功、拒绝、转用户、超时、取消、模型失败和接管都经过同一清理路径：停止绑定、`activation.dispose()`（5 秒上限）、等待或丢弃迟到的结果，然后才结算调用方。实测验证：
 
-- `approve`/`reject`/`escalate` 的结构化决定（含 `uncertainties` 返回）；
+- `approve`/`reject`/`escalate` 的结构化决定（含 `uncertainties` 返回）；服务结果现在带权威 `settledBy`（officer/user/timeout/error），供 P4 UI 区分，不从模型 reason 推断状态；
 - 非法 evidence 引用（越界/未配置技能）与多行 reason/uncertainties 均转入 `officer-invalid-decision`，父结果不含 sentinel；
 - 没有结构化提交时交还用户（`officer-*`）；
 - 超时 300 ms 的子请求返回 `escalate/timeout`，迟到结果不生效；

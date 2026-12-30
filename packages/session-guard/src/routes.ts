@@ -22,7 +22,7 @@ type GuardRouteAgent = Parameters<ReviewPort['owns']>[0]
 type GuardRouteWorkspace = Readonly<{ path?: string; sessionIds?: readonly unknown[] }>
 export type GuardWebHost = {
   effect(start: () => () => void): unknown
-  on(event: 'webserver/index-inject', callback: (rows: unknown, peer: unknown) => void): unknown
+  on(event: string, callback: (...args: unknown[]) => void): unknown
   deviceHub?: { lookup(peer: GuardRoutePeer): unknown; hasPresence(peer: GuardRoutePeer): boolean }
   webServer: { getOrigin(): string; register(route: {
     kind: 'exact'; path: string; auth: 'required'
@@ -227,6 +227,13 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort, 
         const key = peer as GuardRoutePeer; pages.set(key, Symbol())
         for (const [id, ticket] of pending) if (ticket.peer === key) pending.delete(id)
         for (const [id, ticket] of policyPending) if (ticket.peer === key) policyPending.delete(id)
+      }))
+      track(host.on('agent/disposed', (event) => {
+        if (!record(event)) return
+        const agent = event.agent
+        if (!record(agent) || !record(agent.session)) return
+        const sessionId = agent.session.id
+        if (typeof sessionId === 'string' && sessionId.length > 0) officerHub?.cancelSession(sessionId)
       }))
       const route = (path: string, kind: GuardRouteKind, navigation: boolean, handle: GuardRouteHandler, options?: Readonly<{ keys?: string; maxBytes?: number }>): void => {
         const keys = options?.keys ?? (kind === 'commit' ? 'id,challenge,action' : 'id')

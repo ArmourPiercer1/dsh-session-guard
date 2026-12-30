@@ -11,7 +11,8 @@ export const OFFICER_PROTOCOL = Object.freeze({ name: 'dsh-session-guard-officer
 export const DEFAULT_OFFICER_PRESET = 'dsh-guard-officer'
 
 export type OfficerDecisionKind = 'approve' | 'reject' | 'escalate'
-export type OfficerDecision = Readonly<{ decision: OfficerDecisionKind; reason: string; evidence: readonly string[]; uncertainties: readonly string[] }>
+export type OfficerSettlement = 'officer' | 'user' | 'timeout' | 'error'
+export type OfficerDecision = Readonly<{ decision: OfficerDecisionKind; reason: string; evidence: readonly string[]; uncertainties: readonly string[]; settledBy?: OfficerSettlement }>
 export type OfficerReviewRequest = Readonly<{
   id: string
   title: string
@@ -433,15 +434,16 @@ export async function createGuardOfficer(host: Host, rawConfig: unknown): Promis
       record.finalized = true
       if (cleanupFailed !== undefined) {
         if (winner.kind === 'cancel') throw new Error('officer review cleanup failed after cancellation')
-        return { decision: 'escalate', reason: 'officer-cleanup-failed', evidence: [], uncertainties: [] }
+        return { decision: 'escalate', reason: 'officer-cleanup-failed', evidence: [], uncertainties: [], settledBy: 'error' }
       }
       if (winner.kind === 'cancel') throw new Error('officer review cancelled')
-      if (winner.kind === 'timeout') return { decision: 'escalate', reason: 'timeout', evidence: [], uncertainties: [] }
-      if (winner.kind === 'human') return winner.decision
-      if (record.activationError !== undefined) return { decision: 'escalate', reason: 'officer-unavailable', evidence: [], uncertainties: [] }
-      if (winner.kind === 'error') return { decision: 'escalate', reason: 'officer-error', evidence: [], uncertainties: [] }
-      if (winner.result.stopReason !== 'completed') return { decision: 'escalate', reason: `officer-${winner.result.stopReason ?? 'incomplete'}`, evidence: [], uncertainties: [] }
-      return cleanDecision(winner.result.structured, workspace, allowed, allowedSkills) ?? { decision: 'escalate', reason: 'officer-invalid-decision', evidence: [], uncertainties: [] }
+      if (winner.kind === 'timeout') return { decision: 'escalate', reason: 'timeout', evidence: [], uncertainties: [], settledBy: 'timeout' }
+      if (winner.kind === 'human') return Object.freeze({ ...winner.decision, settledBy: 'user' })
+      if (record.activationError !== undefined) return { decision: 'escalate', reason: 'officer-unavailable', evidence: [], uncertainties: [], settledBy: 'error' }
+      if (winner.kind === 'error') return { decision: 'escalate', reason: 'officer-error', evidence: [], uncertainties: [], settledBy: 'error' }
+      if (winner.result.stopReason !== 'completed') return { decision: 'escalate', reason: `officer-${winner.result.stopReason ?? 'incomplete'}`, evidence: [], uncertainties: [], settledBy: 'error' }
+      const decided = cleanDecision(winner.result.structured, workspace, allowed, allowedSkills)
+      return decided === undefined ? { decision: 'escalate', reason: 'officer-invalid-decision', evidence: [], uncertainties: [], settledBy: 'error' } : Object.freeze({ ...decided, settledBy: 'officer' })
     },
     takeOver(id, decision, reason) {
       if (decision !== 'approve' && decision !== 'reject' && decision !== 'escalate') return false

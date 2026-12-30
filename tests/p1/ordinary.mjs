@@ -136,6 +136,7 @@ tools:
       ] },
       { contains: 'P1-OFFICER-TAKEOVER', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'late officer result', evidence: [], uncertainties: [] }, delayMs: 5000 }] },
       { contains: 'P1-OFFICER-CANCEL', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'late cancelled result', evidence: [], uncertainties: [] }, delayMs: 5000 }] },
+      { contains: 'P1-H1-TIMEOUTREASON', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'timeout', evidence: [], uncertainties: [] } }] },
       { contains: 'P1-OFFICER', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'P1 officer approved', evidence: [], uncertainties: [] } }] },
       { contains: 'P1-GUARD-READ', responses: [
         { tool: 'read', args: { file_path: allowedFile } },
@@ -440,6 +441,16 @@ tools:
   const cancelCard = page.getByRole('group', { name: /P1-OFFICER-CANCEL/ }).first()
   await cancelCard.getByText(/^(Cancelled|已撤回)$/).first().waitFor({ state: 'visible', timeout: 12_000 })
   check('p1-officer-ui-cancel', await cancelCard.isVisible(), 'user cancel settled the manual Officer review')
+  await page.getByRole('button', { name: /Ask Officer|交给 Officer 审查/i }).first().click()
+  await page.getByLabel(/Review title|审查标题/i).first().fill('P1-H1-TIMEOUTREASON')
+  await page.getByLabel(/Check items|检查项/i).first().fill('Check reason-label separation')
+  await page.getByLabel(/Allowed paths|允许读取的路径/i).first().fill(allowedFile)
+  await page.getByRole('button', { name: /Start review|开始审查/i }).first().click()
+  const approvedWithTimeoutReason = page.getByRole('group', { name: /P1-H1-TIMEOUTREASON.*(Approved|已批准)/i }).first()
+  await approvedWithTimeoutReason.waitFor({ state: 'visible', timeout: 15_000 })
+  check('p1-officer-h1-reason-not-status', await approvedWithTimeoutReason.isVisible()
+    && await page.getByRole('group', { name: /P1-H1-TIMEOUTREASON.*(Expired|已过期)/i }).count() === 0,
+    'untrusted decision reason cannot turn an approved review into expired UI state')
   await page.screenshot({ path: join(EVIDENCE, 'ui.png'), fullPage: true })
   renameSync(join(workspace, '.dsh-guard'), join(workspace, '.guard-data-p4'))
   symlinkSync(join(workspace, '.guard-data-p4'), join(workspace, '.dsh-guard'), 'dir')

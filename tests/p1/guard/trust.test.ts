@@ -148,8 +148,14 @@ test('session trust is per activation and never becomes workspace trust', async 
   assert.equal(first.current().digest, read().digest)
   await assert.rejects(stat(controlDir), { code: 'ENOENT' })
 
+  // Reviewing and cancelling while a session trust is live must preserve it.
+  const review = first.begin()
+  assert.ok(review, 'a live session trust can be reviewed for promotion')
+  assert.equal(first.current().digest, read().digest)
+  first.cancelPending()
+  assert.equal(first.current().digest, read().digest)
+
   // The same user, workspace and session in another activation does not inherit it.
-  first.close()
   const second = open()
   assert.throws(() => second.current())
   const next = second.begin()
@@ -165,7 +171,25 @@ test('session trust is per activation and never becomes workspace trust', async 
     const row = database.prepare(revisionSql).get('scope-user', read().rootId, 'dsh-session-guard') as { revision?: number } | undefined
     assert.equal(row?.revision, 1)
   } finally { database.close() }
-  second.close()
+  assert.equal(first.current().digest, read().digest)
+  assert.equal(first.details().scope, 'session')
+
+  // An existing workspace row does not silently promote a live session scope.
+  const promotion = first.begin()
+  assert.ok(promotion, 'a session-scoped review still asks the human even when workspace trust exists')
+  first.cancelPending()
+  assert.equal(first.details().scope, 'session')
+  const adopt = first.begin()
+  assert.ok(adopt)
+  first.confirm(adopt, 'workspace')
+  assert.equal(first.details().scope, 'workspace')
+  assert.equal(first.current().digest, read().digest)
+  const afterAdopt = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    const row = afterAdopt.prepare(revisionSql).get('scope-user', read().rootId, 'dsh-session-guard') as { revision?: number } | undefined
+    assert.equal(row?.revision, 1, 'adopting an already-current workspace trust must not bump its revision')
+  } finally { afterAdopt.close() }
+  first.close(); second.close()
 
   const third = open()
   assert.equal(third.begin(), undefined)

@@ -25,10 +25,10 @@ F4/F6 补测（2026-12-30）：`tests/p4/routes.test.mjs` 已覆盖 fake-host �
 ## 信任作用域（仅本会话 / 保存到工作区）
 
 - `createGuardTrust` 的人工确认现在必须显式选择 `session` 或 `workspace`。`session` 只存在于当前 Guard 激活的内存中，不写入 SQLite 信任表，其他会话/重启后的激活不会继承；`workspace` 才写入原有的 `(user, root, preset)` 信任行，按既有语义供本工作区其他 Guard 会话使用。
-- 会话作用域处于活跃状态时再次请求变更会给出新的挑战，让人类重新确认或升级为工作区信任；不会静默写入磁盘。策略文件内容/身份变化仍立即使该激活失效。会话作用域不改变策略文件本身仍是工作区共享文件这一事实。
+- 会话作用域处于活跃状态时再次请求变更会给出新的挑战，让人类重新确认或升级为工作区信任；预览和取消保留原有 session 信任，不会静默写入磁盘，也不会被状态轮询清掉预览。若同一配置的 workspace 信任已经存在，显式选择 workspace 会采用该行而不递增其 revision，避免无故使其他会话重新确认。session scope 的 `trustRevision` 是实例内计数，不是工作区 SQLite revision，两者不做数值比较。策略文件内容/身份变化仍立即使该激活失效。会话作用域不改变策略文件本身仍是工作区共享文件这一事实。
 - `/dsh-session-guard/commit` 的启用/重新加载必须带 `scope=session|workspace`；缺失或无关值返回 `invalid`，取消操作不需要 scope。`/dsh-session-guard/details` 返回当前 `scope`。
 - 面板在确认预览中显示“仅本会话”与“保存到工作区”两个按钮和范围说明；受信任状态显示当前信任范围。共享工作区范围警告仍保留，用于说明保存策略文件会影响本工作区。
-- 验证：`npm run p1:unit` 新增会话作用域不写信任表、同一用户/工作区/会话的另一激活不继承、只有显式 `workspace` 才持久化；`npm run p4:unit` 验证缺 scope 的 commit 被拒绝并核对传给 activation 的 scope；`npm run p1:ordinary`（**65 项**）真实 Firefox 首次以“仅本会话”信任，保存策略后以“保存到工作区”重新确认；`npm run p4:workspace:p0` 真实宿主验证同 root 第二会话不继承第一会话的 session-scope 信任，显式 workspace 确认后才共享；P2 service 26 项、P2 gate 31 项和 P5 managed 回归通过。
+- 验证：`npm run p1:unit` 新增会话作用域不写信任表、同一用户/工作区/会话的另一激活不继承、只有显式 `workspace` 才持久化；`npm run p4:unit` 验证缺 scope 的 commit 被拒绝并核对传给 activation 的 scope；`npm run p1:ordinary`（**68 项**）真实 Firefox 首次以“仅本会话”信任，验证 Trusted 后更改权限的预览在 1.5s 轮询后仍保留、取消保留 session 信任、显式晋升到 workspace，再在保存策略后以“保存到工作区”重新确认；`npm run p4:workspace:p0` 真实宿主验证同 root 第二会话不继承第一会话的 session-scope 信任，显式 workspace 确认后才共享；P2 service 26 项、P2 gate 31 项和 P5 managed 回归通过。
 - **仍有残余**：H5（Officer `officerAsk` 仍是静态 profile 配置，未迁入策略/信任预览，读取范围未按 effect 缩小）；H3 自动 ask 真实撤权/父 dispose 负例、设置持久化/队列、跨进程写锁/TOCTOU 硬化、双面板一致性、最终完整 P4 独立审查。不能据此宣称 P4 完整完成。
 
 ## P4b 策略读取、候选预检与 CAS 保存（进行中）
@@ -63,7 +63,7 @@ F4/F6 补测（2026-12-30）：`tests/p4/routes.test.mjs` 已覆盖 fake-host �
 - 独立审查 `.artifacts/research/review-p4b.md`（候选基础）残余 Blocker 0；新增 save 的审查 `.artifacts/research/review-p4b-save.md` 结论残余 Blocker 0但列出 NH1/NH2/NH3：
   - NH1 已修：save 改为 navigation/隐藏 iframe 手势，P1 加普通 fetch 403 和 iframe 成功保存断言；
   - NH2 代码已修：save 成功后调用端内 workspace invalidation，并清理同 root 其他会话的 route pending/records、取消旧 trust pending；真实双会话/长运行 PTY 回归已由 `tests/p4/workspace-revoke.mjs` 覆盖；不同 workspace/fake-host spy 仍待补；
-  - NH3 已在本作用域增量实现：新确认必须显式选择 session/workspace；workspace 按原有 `(user, root, preset)` 共享，其他会话继承；session 只在当前激活内生效。仍需保留“共享工作区范围”提示，不能宣称 session 是持久化隔离。
+  - NH3 已在本作用域增量实现：新确认必须显式选择 session/workspace；workspace 按原有 `(user, root, preset)` 共享，其他会话继承；session 只在当前激活内生效；预览/取消保留原有 session 信任，workspace 行存在时也要求人类显式选择，显式晋升且配置相同不会递增 trust revision。仍需保留“共享工作区范围”提示，不能宣称 session 是持久化隔离。
   - 其他审查项：CAS 写路径仍为同步 CAS+rename，无跨进程锁/目录 fd 相对写，属于后续硬化；save 写失败/写后读回失败仍 cancel 并报告 unavailable；token ticket 的 digest 未使用；无目录 fsync；这些留待 UI 前/后继续处理。NH2 复审补充的测试中同 root 双会话与长运行 PTY 已补；旧 pending、不同 workspace、fake-host spy 尚未补；跨进程/另一 DSH 实例不覆盖。`makeKey` 也拒绝 pending sourceId。
 
 ### P4b 编辑器 UI 独立审查

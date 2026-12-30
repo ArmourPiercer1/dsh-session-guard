@@ -153,7 +153,10 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort, 
     const prior = records.get(id)
     if (attempt(() => activation.owns(live.agent), false)) {
       try { await activation.ready?.(live.agent) } catch (error) { return { state: 'paused', reason: message(error) } }
-      pending.delete(id); remember(id, live, { everTrusted: true, observation: undefined }); return { state: 'trusted' }
+      // A live session-scoped trust can have a pending review challenge that
+      // allows re-confirmation or promotion. Never discard it from polling.
+      if (!pending.has(id)) remember(id, live, { everTrusted: true, observation: undefined })
+      return { state: 'trusted' }
     }
     if (prior?.observation === 'needs-review' || prior?.observation === 'changed') return { state: prior.observation }
     const ticket = pending.get(id)

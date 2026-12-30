@@ -287,7 +287,9 @@ function makeEntry(
     try {
       const challenge = trust.begin()
       if (challenge !== undefined) {
-        detach()
+        let stillTrusted = true
+        try { trust.current() } catch { stillTrusted = false }
+        if (!stillTrusted) detach()
         return challenge
       }
       settle()
@@ -300,7 +302,11 @@ function makeEntry(
   }
   const cancel = (): void => {
     if (closed) return
-    try { trust.cancel() } finally { detach() }
+    try { trust.cancelPending() } finally {
+      let stillTrusted = true
+      try { trust.current() } catch { stillTrusted = false }
+      if (!stillTrusted) detach()
+    }
   }
   const close = (): void => {
     if (closed) return
@@ -857,7 +863,7 @@ export function guardClient(load: (id: string) => unknown): {
     const id = typeof sessionId === 'string' ? sessionId : ''
     const zh = String(document.documentElement.lang || navigator.language || '').trim().toLowerCase().startsWith('zh')
     const t = zh ? {
-      title: '会话权限', review: '查看权限', change: '更改权限', reviewing: '正在查看…', confirming: '正在确认…', confirm: '确认启用', reload: '重新加载更改', cancel: '取消', sessionEnable: '仅本会话启用', workspaceEnable: '保存到工作区并启用', sessionReload: '仅本会话重新加载', workspaceReload: '保存到工作区并重新加载', scopeNote: '仅本会话只在当前 Guard 激活内有效，不写入工作区信任；保存到工作区会让本工作区其他 Guard 会话在配置相同时自动信任。请明确选择。', trustScope: '信任范围：', scopeSession: '仅本会话', scopeWorkspace: '保存到工作区',
+      title: '会话权限', review: '查看权限', change: '更改权限', reviewing: '正在查看…', confirming: '正在确认…', confirm: '确认启用', reload: '重新加载更改', cancel: '取消', sessionEnable: '仅本会话启用', workspaceEnable: '保存到工作区并启用', sessionReload: '仅本会话重新加载', workspaceReload: '保存到工作区并重新加载', scopeNote: '仅本会话只在当前 Guard 激活内有效，不写入工作区信任；保存到工作区会让本工作区其他 Guard 会话在配置相同时自动信任。请明确选择。', trustScope: '信任范围：', scopeSession: '仅本会话（当前 Guard 激活）', scopeWorkspace: '保存到工作区',
       frame: '权限确认结果', preview: '权限更改预览', paused: '已暂停', trusted: '已信任', needs: '待确认', changed: '已更改', digest: 'SHA-256 ', previous: '此前 SHA-256 ',
       trustedNote: '当前权限已受信任。', effective: '当前生效权限', revision: '受信任修订 ', detailsError: '暂时无法读取当前权限，将自动重试。', unavailable: '权限暂不可用。请检查 .dsh-guard/policy.yaml 后重试。', loadError: '无法加载权限。请检查 .dsh-guard/policy.yaml 后重新查看。', commitError: '无法确认，请重新查看。',
       enabled: '已启用', reloaded: '已重新加载', cancelled: '已取消', cChanged: '已更改', expired: '已过期', invalid: '已失效',
@@ -867,7 +873,7 @@ export function guardClient(load: (id: string) => unknown): {
       edit: '编辑权限策略', editTitle: '编辑权限策略', createPolicy: '创建初始策略', editHelp: '修改后先预览生效权限；保存需明确确认，保存后仍需重新信任。', previewChanges: '预览更改', previewingEditor: '正在预览…', savePolicy: '保存策略', savingPolicy: '正在保存…', cancelEdit: '取消编辑', changes: '更改',
       policySaved: '策略已保存，请重新查看并确认权限。', policyStale: '策略文件已变化，请重新加载。', policySaveInvalid: '保存确认已失效，请重新预览。', policyLoadError: '无法读取策略文件。', policyCandidateError: '无法预览候选策略。', policyInvalid: '候选策略无效', policyUnavailable: '当前无法读取或写入策略。', policySaveError: '保存失败，请重试。', diff: '策略差异', officerTitle: 'Officer 审查', askOfficer: '交给 Officer 审查', officerTitleLabel: '审查标题', officerChecksLabel: '检查项（每行一项）', officerPathsLabel: '允许读取的路径（每行一项）', officerSkillsLabel: '允许技能（逗号分隔）', officerStart: '开始审查', officerCancelForm: '取消', officerReviewing: '审查中…', officerApproved: '已批准', officerRejected: '已拒绝', officerEscalated: '交还用户', officerFailed: '审查失败', officerApprove: '批准', officerReject: '拒绝', officerHandoff: '交还用户', officerCancelReview: '撤回审查', officerEvidence: '证据：', officerUncertainties: '不确定项：', officerError: 'Officer 不可用。', officerStartError: '无法开始审查。', officerTitleRequired: '请填写审查标题。', officerActiveError: '已有审查进行中。', officerClear: '清除结果', officerAdvisory: '所有 Officer 审查都是建议性的。手工审查不绑定审批；自动 ask 审查也只提供建议，实际批准/拒绝/执行仍由宿主审批卡片中的用户决定。决定理由和证据是不可信模型文本。', officerAskBound: '绑定 ask 的审查（建议）：', officerAskEffects: '效果：', officerPolicyRevision: '策略修订：', officerTrustRevision: '信任修订：', officerAllowedPaths: 'Officer 读取路径：', officerDelegated: '自动交给 Officer 的类型：', officerConfigError: '自动审查配置无效：', officerAdvisoryTag: '建议性', officerAskStillNeedsApproval: '这只设置 Officer 建议；仍需用户在宿主审批卡片中批准。', officerUntrustedReason: 'Officer 理由（不可信）：', officerUserApproved: '用户已批准', officerUserRejected: '用户已拒绝', officerUserEscalated: '用户已交还', officerGuardCancelled: '守卫：审批已取消', officerSettledBy: '处理方：', officerByOfficer: 'Officer', officerByUser: '用户', officerBySystem: '系统', officerGuardAllowed: '守卫：仅本次允许', officerGuardDenied: '守卫：拒绝', officerGuardFallback: '交回宿主审批', officerGuardApplyFailed: '批准未能生效', officerGuardExpired: '批准窗口过期', officerExecutionExecuted: '执行：已完成', officerExecutionFailed: '执行：失败', officerExecutionPending: '执行：等待或未报告', officerApprovedByOfficer: 'Officer 已批准', officerRejectedByOfficer: 'Officer 已拒绝', officerEscalatedByOfficer: 'Officer 转交用户', officerCancelled: '已撤回', officerExpired: '已过期', officerHuman: '用户已接管', workspaceScope: '保存策略会写入工作区策略文件，并影响本工作区的 Guard 会话；确认权限时再显式选择“仅本会话”或“保存到工作区”信任范围：', gestureError: '浏览器未确认用户手势，请直接点击按钮重试。',
     } : {
-      title: 'Session permissions', review: 'Review permissions', change: 'Change permissions', reviewing: 'Reviewing…', confirming: 'Confirming…', confirm: 'Confirm enable', reload: 'Reload changes', cancel: 'Cancel', sessionEnable: 'This session only', workspaceEnable: 'Save to workspace and enable', sessionReload: 'This session only, reload', workspaceReload: 'Save to workspace and reload', scopeNote: 'This session only applies to the current Guard activation and is not written to workspace trust. Save to workspace lets other Guard sessions in this workspace trust the same configuration automatically. Choose explicitly.', trustScope: 'Trust scope: ', scopeSession: 'this session only', scopeWorkspace: 'saved to workspace',
+      title: 'Session permissions', review: 'Review permissions', change: 'Change permissions', reviewing: 'Reviewing…', confirming: 'Confirming…', confirm: 'Confirm enable', reload: 'Reload changes', cancel: 'Cancel', sessionEnable: 'This session only', workspaceEnable: 'Save to workspace and enable', sessionReload: 'This session only, reload', workspaceReload: 'Save to workspace and reload', scopeNote: 'This session only applies to the current Guard activation and is not written to workspace trust. Save to workspace lets other Guard sessions in this workspace trust the same configuration automatically. Choose explicitly.', trustScope: 'Trust scope: ', scopeSession: 'this session only (current Guard activation)', scopeWorkspace: 'saved to workspace',
       frame: 'Permission confirmation result', preview: 'Permission change preview', paused: 'Paused', trusted: 'Trusted', needs: 'Needs review', changed: 'Changed', digest: 'SHA-256 ', previous: 'Previous SHA-256 ',
       trustedNote: 'The current permissions are trusted.', effective: 'Effective permissions', revision: 'Trusted revision ', detailsError: 'The current permissions cannot be read right now; retrying automatically.', unavailable: 'Permissions are unavailable. Check .dsh-guard/policy.yaml and try again.', loadError: 'Could not load permissions. Check .dsh-guard/policy.yaml and review again.', commitError: 'Could not confirm. Review again.',
       enabled: 'enabled', reloaded: 'reloaded', cancelled: 'cancelled', cChanged: 'changed', expired: 'expired', invalid: 'invalid',

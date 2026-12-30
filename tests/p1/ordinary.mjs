@@ -255,6 +255,27 @@ tools:
   const revision = page.getByText(new RegExp(`受信任修订 ${details?.trustRevision ?? 1}|Trusted revision ${details?.trustRevision ?? 1}`, 'i')).first()
   await revision.waitFor({ state: 'visible', timeout: 10_000 })
   check('p1-effective-revision-visible', await revision.isVisible(), 'Guard panel shows the trusted config revision')
+  // H1: a live session-scoped trust must survive a review preview and cancel;
+  // the same flow must still allow explicit promotion to workspace scope.
+  const changePermissions = page.getByRole('button', { name: /Change permissions|更改权限/i }).first()
+  await changePermissions.click()
+  const liveSessionButton = page.getByRole('button', { name: /This session only|仅本会话/i }).first()
+  const liveWorkspaceButton = page.getByRole('button', { name: /Save to workspace and (?:enable|reload)|保存到工作区并(?:启用|重新加载)/i }).first()
+  await liveSessionButton.waitFor({ state: 'visible', timeout: 10_000 })
+  await wait(2_200)
+  check('p1-session-preview-survives-polling', await liveSessionButton.isVisible() && await liveWorkspaceButton.isVisible(), 'session trust preview survives the 1.5s status poll')
+  await page.getByRole('button', { name: /^Cancel$|^取消$/i }).first().click()
+  await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
+  const sessionAfterCancel = page.getByText(/Trust scope: this session only|信任范围：仅本会话/i).first()
+  await sessionAfterCancel.waitFor({ state: 'visible', timeout: 10_000 })
+  check('p1-session-cancel-keeps-trust', await sessionAfterCancel.isVisible(), 'cancel restores the previous session-scoped trust')
+  await changePermissions.click()
+  await liveWorkspaceButton.waitFor({ state: 'visible', timeout: 10_000 })
+  await liveWorkspaceButton.click()
+  await page.getByText(/^(Trusted|已信任)$/).first().waitFor({ state: 'visible', timeout: 10_000 })
+  const workspaceAfterPromotion = page.getByText(/Trust scope: (?:saved to workspace|workspace)|信任范围：(?:保存到工作区|工作区)/i).first()
+  await workspaceAfterPromotion.waitFor({ state: 'visible', timeout: 15_000 })
+  check('p1-session-promotes-to-workspace', await workspaceAfterPromotion.isVisible(), 'an explicit workspace choice promotes the live session trust')
   const origin = new URL(web.launchUrl).origin
   const noCookie = await fetch(origin + '/dsh-session-guard/details', {
     method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'id=' + encodeURIComponent('session-unknown'),

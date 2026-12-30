@@ -166,6 +166,8 @@ test('commit requires an explicit trust scope and passes it to activation', asyn
   }, { peer, navigation: true })
   assert.equal(missing.status, 200)
   assert.equal(missing.body.outcome, 'invalid')
+  assert.deepEqual(h.context.acceptedScopes, [])
+  assert.equal(h.context.acceptCalls, 0)
   const second = await h.request('/dsh-session-guard/preview', { id: SESSION }, { peer })
   assert.equal(second.status, 200)
   assert.equal(second.body.outcome, 'preview')
@@ -175,5 +177,32 @@ test('commit requires an explicit trust scope and passes it to activation', asyn
   assert.equal(scoped.status, 200)
   assert.equal(scoped.body.outcome, 'enabled')
   assert.equal(scoped.body.scope, 'session')
-  assert.equal(h.context.acceptedScopes.at(-1), 'session')
+  assert.deepEqual(h.context.acceptedScopes, ['session'])
+  assert.equal(h.context.acceptCalls, 1)
+
+  // Cancel needs no scope and never reaches accept.
+  const cancelHarness = harness()
+  const cancelPeer = humanPeer()
+  const cancelPreview = await cancelHarness.request('/dsh-session-guard/preview', { id: SESSION }, { peer: cancelPeer })
+  assert.equal(cancelPreview.body.outcome, 'preview')
+  const cancelled = await cancelHarness.request('/dsh-session-guard/commit', {
+    id: SESSION, challenge: cancelPreview.body.challenge, action: 'cancel',
+  }, { peer: cancelPeer, navigation: true })
+  assert.equal(cancelled.status, 200)
+  assert.equal(cancelled.body.outcome, 'cancelled')
+  assert.equal(cancelHarness.context.acceptCalls, 0)
+  assert.deepEqual(cancelHarness.context.acceptedScopes, [])
+
+  // An unknown scope is rejected before activation.accept.
+  const badScopeHarness = harness()
+  const badScopePeer = humanPeer()
+  const badScopePreview = await badScopeHarness.request('/dsh-session-guard/preview', { id: SESSION }, { peer: badScopePeer })
+  assert.equal(badScopePreview.body.outcome, 'preview')
+  const badScope = await badScopeHarness.request('/dsh-session-guard/commit', {
+    id: SESSION, challenge: badScopePreview.body.challenge, action: badScopePreview.body.action, scope: 'admin',
+  }, { peer: badScopePeer, navigation: true })
+  assert.equal(badScope.status, 200)
+  assert.equal(badScope.body.outcome, 'invalid')
+  assert.equal(badScopeHarness.context.acceptCalls, 0)
+  assert.deepEqual(badScopeHarness.context.acceptedScopes, [])
 })

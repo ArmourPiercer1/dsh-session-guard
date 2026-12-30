@@ -10,7 +10,9 @@ const POLICY_FILE = 'policy.yaml'
 const POLICY_SELECTION_FILE = 'policy.active'
 const POLICY_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:yaml|yml)$/
 const LAUNCH_TOOLS = new Set(['grep', 'glob', 'bash'])
-const TOP_KEYS = new Set(['version', 'sandboxBackend', 'tools', 'externalTools'])
+const TOP_KEYS = new Set(['version', 'sandboxBackend', 'tools', 'externalTools', 'skills'])
+const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const MAX_SKILLS = 64
 const EXTERNAL_NAME = /^[A-Za-z0-9_-]{1,64}$/
 const MAX_EXTERNAL_TOOLS = 256
 const MAX_EXTERNAL_PER_MCP_SERVER = 16
@@ -30,6 +32,7 @@ export type PolicySelection = Readonly<{
   reason?: PolicyFallbackReason
 }>
 export type ExternalToolMode = 'allow' | 'ask' | 'deny'
+export type GuardSkillMode = ExternalToolMode
 export type ExternalToolPolicy = Readonly<{
   name: string
   mode: ExternalToolMode
@@ -84,6 +87,8 @@ export type GuardConfig = Readonly<{
   fallback?: PolicyFallbackReason
   /** Explicit whole-tool modes for host tools that Guard does not implement or analyze. */
   externals: readonly ExternalToolPolicy[]
+  /** Explicit per-skill modes for the Guard-owned workspace skill tool. */
+  skills: readonly Readonly<{ name: string; mode: GuardSkillMode }>[]
 }>
 
 type RuleDraft = { read?: PathRule; write?: PathRule; execute?: Verdict; web?: Verdict }
@@ -182,6 +187,20 @@ function readSource(workspace: string, policyFile: string = POLICY_FILE): Source
     closeQuietly(dirFd)
     closeQuietly(rootFd)
   }
+}
+
+function parseSkills(value: unknown): readonly Readonly<{ name: string; mode: GuardSkillMode }>[] {
+  if (value === undefined) return Object.freeze([])
+  if (!(value instanceof Map)) fail('policy.skills', 'use a mapping of skill names to allow, ask, or deny')
+  if (value.size > MAX_SKILLS) fail('policy.skills', `use at most ${MAX_SKILLS} skills`)
+  const entries: { name: string; mode: GuardSkillMode }[] = []
+  for (const [rawName, rawMode] of value) {
+    if (typeof rawName !== 'string' || rawName.length > 64 || !SKILL_NAME.test(rawName)) fail('policy.skills', 'use lower-kebab skill names of at most 64 characters')
+    if (rawMode !== 'allow' && rawMode !== 'ask' && rawMode !== 'deny') fail(`policy.skills.${rawName}`, 'use allow, ask, or deny')
+    entries.push({ name: rawName, mode: rawMode as GuardSkillMode })
+  }
+  entries.sort((left, right) => compareText(left.name, right.name))
+  return Object.freeze(entries)
 }
 
 function parseExternalTools(value: unknown): readonly { name: string; mode: ExternalToolMode; available: boolean }[] {
@@ -625,8 +644,9 @@ export function writePolicyDocument(workspace: string, expected: PolicyVersion, 
 function compileConfigFromSource(frozenContext: Context, registry: readonly Capability[], source: SourceRead): GuardConfig {
   const workspace = frozenContext.workspace
   const doc = parsePolicy(source.text)
-  onlyKeys(doc, TOP_KEYS, 'policy', 'use only version, sandboxBackend, tools, and externalTools')
+  onlyKeys(doc, TOP_KEYS, 'policy', 'use only version, sandboxBackend, tools, externalTools, and skills')
   const externals = parseExternalTools(doc.get('externalTools'))
+  const skills = parseSkills(doc.get('skills'))
   if (doc.get('version') !== 1) fail('policy.version', 'set version to the integer 1')
   let backend: Backend = 'landlock'
   if (doc.has('sandboxBackend')) {
@@ -664,6 +684,7 @@ function compileConfigFromSource(frozenContext: Context, registry: readonly Capa
     policyFiles: Object.freeze(source.policyFiles ?? (source.policyFile === undefined ? [] : [source.policyFile])),
     ...(source.fallback === undefined ? {} : { fallback: source.fallback }),
     externals,
+    skills,
   })
 }
 

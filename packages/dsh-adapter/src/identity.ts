@@ -40,6 +40,17 @@ export function webKey(map: unknown, name: WebName): Binding['key'] | undefined 
 export function freezeBinding(source: Binding): Binding {
   const key = source.key, current = source.current, sourceWeb: unknown = source.web, approvalSnapshot = source.approvalSnapshot
   if (current !== undefined && typeof current !== 'function') refuse()
+  let skills: Binding['skills']
+  if (source.skills !== undefined) {
+    if (!Array.isArray(source.skills)) refuse()
+    const list: { name: string; mode: 'allow' | 'ask' | 'deny' }[] = []
+    for (const entry of source.skills) {
+      if (!record(entry) || typeof entry.name !== 'string' || !entry.name.length ||
+        (entry.mode !== 'allow' && entry.mode !== 'ask' && entry.mode !== 'deny')) refuse()
+      list.push(Object.freeze({ name: entry.name, mode: entry.mode }))
+    }
+    skills = Object.freeze(list)
+  }
   let external: Binding['external']
   if (source.external !== undefined) {
     if (!Array.isArray(source.external)) refuse()
@@ -55,7 +66,7 @@ export function freezeBinding(source: Binding): Binding {
   const copiedKey = Object.freeze({ source: key.source, owner: key.owner, name: key.name })
   const copy: Binding = {
     context: source.context, snapshot: source.snapshot, ...(approvalSnapshot === undefined ? {} : { approvalSnapshot }), key: copiedKey, service: source.service,
-    ...(current === undefined ? {} : { current }), ...(external === undefined ? {} : { external }),
+    ...(current === undefined ? {} : { current }), ...(external === undefined ? {} : { external }), ...(skills === undefined ? {} : { skills }),
   }
   if (sourceWeb === undefined) return Object.freeze(copy)
   const web: Partial<Record<WebName, Binding['key']>> = {}

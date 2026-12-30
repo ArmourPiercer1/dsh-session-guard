@@ -1,3 +1,6 @@
+import { guardSkillDescriptions } from './guard-skills.ts'
+import { lstatSync, realpathSync, statSync } from 'node:fs'
+import { isAbsolute, relative, sep } from 'node:path'
 import { fileChanges, mutationsFor, type Mutation } from './file-changes.ts'
 import { nativeLifetime, type NativeSession, webLifetime } from './dispose.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -36,19 +39,54 @@ type WebService = Readonly<WebRoot>
 type Generation = Readonly<{ number: number; state: { active: boolean }; fs: ManagedFs; binding: BindingService; web?: WebService; subprocess?: object }>
 type Lease = Readonly<{
   agent: Agent; generation: Generation; workspace: string; context: Binding['context']; key: Binding['key']; binding: Binding
-  pinned: readonly NativeName[]; authorizedWeb: readonly WebName[]; readVisible: boolean; service: string; native: NativeSession; call(): string; visibility?: () => void
+  pinned: readonly NativeName[]; authorizedWeb: readonly WebName[]; readVisible: boolean; service: string; native: NativeSession; call(): string; visibility?: () => void; skill?: SkillRegistration
 }>
 type State = Readonly<{ generation: Generation }>
 type Owner = HostScope & Readonly<{ terminals?: TerminalService; provide(name: string, value: unknown): void }>
 type Call = { exec: Execution; live: boolean; lease: Lease | undefined }
 type ExternalEntry = NonNullable<Binding['external']>[number]
 const NO_EXTERNAL: readonly ExternalEntry[] = Object.freeze([])
+type SkillRegistration = Readonly<{ definition: object; dispose: () => void }>
+const NO_SKILLS: readonly Readonly<{ name: string; mode: 'allow' | 'ask' | 'deny' }>[] = Object.freeze([])
 
 function externalEntry(binding: Binding, exec: Execution): ExternalEntry | undefined {
   for (const entry of binding.external ?? NO_EXTERNAL) {
     if (entry.name === exec.name) return entry.definition === exec.definition ? entry : undefined
   }
   return undefined
+}
+function skillNameOf(exec: Execution): string | undefined {
+  const args = record(exec.arguments) ? exec.arguments as Record<string, unknown> : undefined
+  if (args === undefined) return undefined
+  const name = args.name
+  return typeof name === 'string' && name.length > 0 && name.length <= 64 ? name : undefined
+}
+function skillModeOf(binding: Binding, name: string | undefined): 'allow' | 'ask' | 'deny' | undefined {
+  if (name === undefined) return undefined
+  for (const entry of binding.skills ?? NO_SKILLS) if (entry.name === name) return entry.mode
+  return undefined
+}
+const MAX_SKILL_BYTES = 256 * 1024
+function validSkillFile(path: unknown, workspace: string | undefined): boolean {
+  if (typeof path !== 'string' || !path.length || typeof workspace !== 'string' || !workspace.length) return false
+  try {
+    if (!lstatSync(path).isFile()) return false
+    const root = realpathSync(workspace)
+    const real = realpathSync(path)
+    const rel = relative(root, real)
+    if (rel === '' || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) return false
+    if (rel.split(sep).includes('.dsh-guard')) return false
+    const stat = statSync(real)
+    return stat.isFile() && stat.size <= MAX_SKILL_BYTES
+  } catch { return false }
+}
+function summaryRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+function skillServiceOf(ctx: Host): Host['skills'] | undefined {
+  if (typeof ctx.get !== 'function') return undefined
+  const service = ctx.get('skills')
+  return service !== null && typeof service === 'object' ? service as Host['skills'] : undefined
 }
 
 function thenable(value: unknown): value is PromiseLike<unknown> { return present(value) && typeof (value as { then?: unknown }).then === 'function' }
@@ -85,10 +123,10 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     if (managed === undefined) return new Map()
     try { return managed.collaboration(agent) } catch { return new Map() }
   }
-  function environment(agent: Agent, gen: Generation, readVisible: boolean, webNames: readonly WebName[], commands: readonly NativeName[], external: readonly ExternalEntry[]): boolean {
+  function environment(agent: Agent, gen: Generation, readVisible: boolean, webNames: readonly WebName[], commands: readonly NativeName[], external: readonly ExternalEntry[], skill?: object): boolean {
     try {
       return runtime(agent, gen) &&
-        visibleMatches(ctx, installed, native, agent, readVisible, webNames, commands, false, collaborationFor(agent), managed?.rawSource(agent), external)
+        visibleMatches(ctx, installed, native, agent, readVisible, webNames, commands, false, collaborationFor(agent), managed?.rawSource(agent), external, skill)
     } catch { return false }
   }
   function currentBinding(agent: Agent, lease: Lease): boolean {
@@ -96,7 +134,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       return ctx.agents.get(agent.session.id) === agent && !closed && generation === lease.generation &&
         lease.generation.state.active && leases.get(agent) === lease && agent.session.header.cwd === lease.workspace &&
         bindingCurrent(lease.binding) && lease.context.subject.product === product &&
-        lease.context.subject.session === agent.session.id && environment(agent, lease.generation, lease.readVisible, lease.authorizedWeb, lease.pinned, lease.binding.external ?? NO_EXTERNAL)
+        lease.context.subject.session === agent.session.id && environment(agent, lease.generation, lease.readVisible, lease.authorizedWeb, lease.pinned, lease.binding.external ?? NO_EXTERNAL, lease.skill?.definition)
     } catch { return false }
   }
   function validLease(agent: Agent, lease: Lease, finalRead = false): boolean {
@@ -125,6 +163,19 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     return (rules.read?.ask?.length ?? 0) > 0 || (rules.write?.ask?.length ?? 0) > 0 || rules.execute === 'ask' || rules.web === 'ask'
   }
   function approvalRequirement(lease: Lease, exec: Execution): ApprovalRequirement | undefined {
+    if (lease.skill !== undefined && exec.name === 'skill' && exec.definition === lease.skill.definition) {
+      const name = skillNameOf(exec)
+      const mode = skillModeOf(lease.binding, name)
+      if (mode !== 'ask') return undefined
+      const skill = name ?? '(invalid)'
+      const summary = `skill: ${skill}`
+      const reason = `Guard requires approval to load workspace skill ${skill}`
+      const displayReason = Object.freeze({
+        en: `Guard requests approval to load workspace skill ${skill}.`,
+        zh: `会话守卫请求批准加载工作区技能 ${skill}。`,
+      })
+      return { kind: 'ask', need: Object.freeze({ summary, reason, details: JSON.stringify({ summary, skill, policy: 'skill ask' }), displayReason, effects: Object.freeze(['skill']) }) }
+    }
     const external = externalEntry(lease.binding, exec)
     if (external !== undefined) {
       if (external.mode !== 'ask') return undefined
@@ -367,7 +418,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     pins.delete(lease)
     definitions.delete(lease)
     finish(agent, [
-      detach(stop), calls.revoke(lease), lease.native.close(), detach(lease.visibility),
+      detach(stop), calls.revoke(lease), lease.native.close(), detach(lease.skill?.dispose), detach(lease.visibility),
     ])
   }
   function revokeGeneration(gen: Generation): void {
@@ -397,6 +448,13 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
           if (external.mode === 'deny') return 'managed external tool denied'
           if (external.mode === 'ask' && !approvedCalls.has(exec)) return 'managed approval required'
           return undefined
+        }
+        if (lease.skill !== undefined && exec.name === 'skill') {
+          if (exec.host || exec.definition !== lease.skill.definition) return 'managed skill tool refused'
+          const mode = skillModeOf(lease.binding, skillNameOf(exec))
+          if (mode === 'allow') return undefined
+          if (mode === 'ask' && approvedCalls.has(exec)) return undefined
+          return 'managed skill denied'
         }
         if (webName !== undefined) return webCall(lease, lease.generation.state, exec, webName) ? undefined : WEB_DENIED
         if (exec.name === 'write' || exec.name === 'edit' || exec.name === 'grep' || exec.name === 'glob' || exec.name === 'bash') {
@@ -433,8 +491,75 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     if (typeof released !== 'function') throw new Error('managed visibility has no disposer')
     return () => Reflect.apply(released, undefined, [])
   }
+  function createSkillTool(agent: Agent, binding: Binding): SkillRegistration | undefined {
+    const approved = (binding.skills ?? NO_SKILLS).filter(entry => entry.mode !== 'deny')
+    if (approved.length === 0) return undefined
+    const service = skillServiceOf(ctx)
+    if (!present(service) || typeof service.get !== 'function') throw new Error('guard skill service is unavailable')
+    const workspace = agent.session.header.cwd
+    const descriptions = new Map(guardSkillDescriptions(workspace).map(entry => [entry.name, entry.description]))
+    const shown = approved.filter(entry => descriptions.has(entry.name))
+    if (shown.length === 0) return undefined
+    const names = new Set(shown.map(entry => entry.name))
+    const requiresApproval = shown.some(entry => entry.mode === 'ask')
+    let disposed = false
+    const disposeTool = () => { if (disposed) return; disposed = true; dispose() }
+    const definition = Object.freeze({
+      name: 'skill',
+      description: `Load one of the Guard-approved, currently available workspace skills by exact name:\n${shown.map(entry => `- ${entry.name} — ${(descriptions.get(entry.name) ?? '').slice(0, 200)}`).join('\n')}${requiresApproval ? '\nSome names require human approval before loading.' : ''}`,
+      parameters: {
+        type: 'object', additionalProperties: false, required: ['name'],
+        properties: { name: { type: 'string', description: 'Exact Guard-approved workspace skill name.' } },
+      },
+      output: {
+        schema: {
+          type: 'object', additionalProperties: false, required: ['name', 'content'],
+          properties: { name: { type: 'string' }, content: { type: 'string' }, provider: { type: 'string' } },
+        },
+        render: (_args: unknown, value: unknown) => {
+          const result = value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+          const content = result !== undefined && typeof result.content === 'string' ? result.content : ''
+          const provider = result !== undefined && typeof result.provider === 'string' ? ` (${result.provider})` : ''
+          return [{ type: 'text', text: `Guard-approved skill${provider}:\n\n${content}` }]
+        },
+      },
+      async execute(args: unknown, exec: Execution) {
+        const input = record(args) ? args as Record<string, unknown> : undefined
+        const name = input !== undefined && typeof input.name === 'string' ? input.name : undefined
+        if (name === undefined || !names.has(name)) throw new Error('guard skill is not approved')
+        const live = skillServiceOf(ctx)
+        if (!present(live) || typeof live.list !== 'function' || typeof live.get !== 'function') throw new Error('guard skill service is unavailable')
+        const workspace = exec.agent.session.header.cwd
+        const lookup = { cwd: workspace, scope: exec.agent, signal: exec.signal }
+        const listed = await live.list(lookup)
+        const summaries = Array.isArray(listed) ? listed : []
+        const summary = summaries.map(summaryRecord).find(item => item !== undefined && item.name === name)
+        if (summary === undefined ||
+          summary.provider !== 'guard-filesystem' ||
+          (summary.source !== 'project-dsh' && summary.source !== 'project-agents') ||
+          !summaryRecord(summary.invocation) && summary.invocation !== undefined ||
+          summaryRecord(summary.invocation)?.modelInvocable === false ||
+          !validSkillFile(summary.path, workspace)) throw new Error('guard skill is not an available workspace skill')
+        const result = await live.get(name, lookup)
+        const skill = summaryRecord(result)
+        if (skill === undefined || typeof skill.content !== 'string') throw new Error('guard skill is unavailable')
+        if (!validSkillFile(skill.path, workspace)) throw new Error('guard skill file is no longer allowed')
+        if (Buffer.byteLength(skill.content, 'utf8') > MAX_SKILL_BYTES) throw new Error('guard skill is too large')
+        const invocation = summaryRecord(skill.invocation)
+        if (invocation !== undefined && invocation.modelInvocable === false) throw new Error('guard skill is not model-invocable')
+        return { name, content: skill.content, ...(typeof skill.provider === 'string' ? { provider: skill.provider } : {}) }
+      },
+    })
+    const tools = (agent.ctx as unknown as { tools?: unknown }).tools
+    if (!present(tools)) throw new Error('guard skill tool registry is unavailable')
+    const register = (tools as { register?: unknown }).register
+    if (typeof register !== 'function') throw new Error('guard skill tool registry is unavailable')
+    const dispose = Reflect.apply(register, tools, [definition])
+    if (typeof dispose !== 'function') throw new Error('guard skill registration is unavailable')
+    return Object.freeze({ definition, dispose: disposeTool })
+  }
   function activate(gen: Generation, agent: Agent, source: Binding, creating: boolean): void {
-    let machine: NativeSession | undefined, visibility: (() => void) | undefined, created: Lease | undefined, fresh: State | undefined
+    let machine: NativeSession | undefined, visibility: (() => void) | undefined, created: Lease | undefined, fresh: State | undefined, skill: SkillRegistration | undefined
     try {
       if (closed || generation !== gen || !gen.state.active || !native) refuse()
       const existing = leases.get(agent)
@@ -457,10 +582,12 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
         for (const name of WEB_NAMES) if (webAllowed(binding, name)) allowedWeb.push(name)
       }
       machine = machines.open(binding, () => created !== undefined && currentBinding(agent, created))
+      const skillPolicy = binding.skills ?? NO_SKILLS
+      if (skillPolicy.some(entry => entry.mode !== 'deny')) skill = createSkillTool(agent, binding)
       // rc31 restrict() applies only to inherited tools. Agent-owned tools are pinned separately.
       const pinned:NativeName[] = [...machine.programs, ...mutationsFor(binding)]
       const expected = [...(readVisible ? [READ] : []), ...allowedWeb, ...pinned, ...externalExposed]
-      if (programs || authorizeWeb !== undefined || !readVisible || installed.has('write') || installed.has('edit') || external.length > 0) {
+      if (programs || authorizeWeb !== undefined || !readVisible || installed.has('write') || installed.has('edit') || external.length > 0 || skill !== undefined) {
         visibility = restrictVisibility(agent, expected)
         if (!visibility) {
           if (programs || authorizeWeb !== undefined) refuseWeb()
@@ -469,7 +596,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       }
       // rc31 registers Web definitions on agent/created. Calls and pre-step
       // always require the complete set, even during initial setup.
-      if (!runtime(agent, gen) || !visibleMatches(ctx, installed, native, agent, readVisible, allowedWeb, pinned, creating, collaborationFor(agent), managed?.rawSource(agent), external)) refuse()
+      if (!runtime(agent, gen) || !visibleMatches(ctx, installed, native, agent, readVisible, allowedWeb, pinned, creating, collaborationFor(agent), managed?.rawSource(agent), external, skill?.definition)) refuse()
       let webTools: Map<WebName, unknown> | undefined
       if (!creating && authorizeWeb !== undefined) {
         webTools = new Map<WebName, unknown>()
@@ -487,7 +614,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       const next: Lease = Object.freeze({
         agent, generation: gen, workspace: cwd, context, key: binding.key, binding,
         pinned, authorizedWeb: Object.freeze(allowedWeb.slice()), readVisible, service, native: machine, call: nextCallId,
-        ...(visibility === undefined ? {} : { visibility }),
+        ...(visibility === undefined ? {} : { visibility }), ...(skill === undefined ? {} : { skill }),
       })
       created = next
       if (!prior) {
@@ -514,6 +641,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       }
       if (fresh) states.delete(agent)
       if (machine) parts.push(machine.close())
+      if (skill !== undefined) parts.push(detach(skill.dispose))
       parts.push(detach(visibility))
       finish(agent, parts)
       refuse()

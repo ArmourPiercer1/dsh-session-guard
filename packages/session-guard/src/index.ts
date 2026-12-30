@@ -174,7 +174,7 @@ function configIdentity(config: GuardConfig): string {
   const subject = config.context.subject
   const identity = JSON.stringify([
     subject.host, subject.session, subject.product, config.context.workspace,
-    config.rootId, config.sourceId, config.digest, config.tools, config.externals.map(entry => [entry.name, entry.mode]),
+    config.rootId, config.sourceId, config.digest, config.tools, config.externals.map(entry => [entry.name, entry.mode]), config.skills.map(entry => [entry.name, entry.mode]),
   ])
   if (identity === undefined) throw new Error('guard configuration identity is invalid')
   return identity
@@ -208,7 +208,8 @@ function readAuthoritative(
   const baseKey = `${generation}\0${revision}\0${readPolicyProbe(workspace)}`
   if (cache !== undefined && cache.config !== undefined && cache.key === baseKey) return cache.config
   const config = readSelectedConfig(context, configuredCapabilities(deps))
-  if (config.externals.length > 0 && id === MANAGED_PRESET_ID) throw new Error('external tools are not supported by the managed Guard preset')
+  if (id === MANAGED_PRESET_ID && config.externals.length > 0) throw new Error('external tools are not supported by the managed Guard preset')
+    if (id === MANAGED_PRESET_ID && config.skills.length > 0) throw new Error('skills are not supported by the managed Guard preset')
   const prepared = withExternalAvailability(config, observedExternalTools(host, agent, config))
   assertSupported(prepared, deps.programs)
   if (cache !== undefined) {
@@ -282,6 +283,7 @@ function makeEntry(
     const binding: GuardBinding = Object.freeze({
       context: config.context, snapshot: config.bodySnapshot, approvalSnapshot: config.snapshot, key: READ_KEY, service: SERVICE, web: WEB_KEYS,
       ...(external.length === 0 ? {} : { external: Object.freeze(external) }),
+      ...(config.skills.length === 0 ? {} : { skills: Object.freeze(config.skills.map(entry => Object.freeze({ name: entry.name, mode: entry.mode }))) }),
       current: () => token === epoch && acquired && current(false),
     })
     let resolved = false
@@ -364,7 +366,8 @@ function makeEntry(
     const context: Context = Object.freeze({ workspace, revision, subject })
     const selection = readPolicySelection(workspace)
     const candidate = readConfigCandidate(context, configuredCapabilities(deps), content, selection.active)
-    if (candidate.externals.length > 0 && registration.id === MANAGED_PRESET_ID) throw new Error('external tools are not supported by the managed Guard preset')
+    if (registration.id === MANAGED_PRESET_ID && candidate.externals.length > 0) throw new Error('external tools are not supported by the managed Guard preset')
+    if (registration.id === MANAGED_PRESET_ID && candidate.skills.length > 0) throw new Error('skills are not supported by the managed Guard preset')
     const config = withExternalAvailability(candidate, observedExternalTools(host, agent, candidate))
     assertSupported(config, deps.programs)
     const preview = previewConfig(config, (deps.sandbox ?? sandboxAvailability)())

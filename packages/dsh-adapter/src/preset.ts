@@ -1,3 +1,4 @@
+import { guardSkillProvider } from './guard-skills.ts'
 import type { Installation, Agent, Binding, Host, HostScope, Product, Registration, WebPolicy } from './services.ts'
 import { createReader } from './tools.ts'
 import { createManagedRoot, managedReaderPolicy, MANAGED_PRESET_ID, MANAGED_PRESET_NAME, type ManagedResolverHost } from './managed.ts'
@@ -169,6 +170,7 @@ function presetDefinition(id: string, name: string, providerKey: string, withWeb
   const config = [
     ...(programs?.bash ? [{ id: 'terminals', name: builtins.terminal ? 'cordis:terminal' : '@deepseek-ai/dsh-terminal' }] : []),
     { id: 'provider', name: `cordis:${providerKey}` },
+    { id: 'guard-skills', name: 'cordis:dshSessionGuardSkills' },
     { id: 'native', name: builtins.read ? 'cordis:read' : '@deepseek-ai/dsh-tool-fs', config: { read: true, readImage: false, write: true, edit: true, applyPatch: false } },
     ...((programs?.grep || programs?.glob) ? [{ id: 'native-search', name: builtins.fsSearch ? 'cordis:fsSearch' : '@deepseek-ai/dsh-tool-fs-search', config: { sampleOverCapGlobResults: false } }] : []),
     ...(programs?.bash ? [{ id: 'native-pty', name: builtins.bashPersistent ? 'cordis:bashPersistent' : '@deepseek-ai/dsh-tool-bash-persistent', config: { backendType, timeoutMs: 30000, maxOutputChars: 32_768 } }] : []),
@@ -239,6 +241,7 @@ export async function registerPreset(
   if (authorizeWeb !== undefined && typeof authorizeWeb !== 'function') throw new Error('invalid web policy')
   const withWeb = authorizeWeb !== undefined
   assertHost(ctx, withWeb)
+  if (ctx.loader?.builtins !== undefined) ctx.loader.builtins.dshSessionGuardSkills = guardSkillProvider
   const conditions = new WeakMap<Agent, Condition>()
   const acquired = new WeakSet<Agent>()
   const allows = (agent: Agent): boolean => {
@@ -271,6 +274,10 @@ export async function registerPreset(
   const backendType = id + '-' + globalThis.crypto.randomUUID()
   const readerHost: Host = {
     loader: ctx.loader,
+    get: name => {
+      const get = (ctx as unknown as { get?: (key: string) => unknown }).get
+      return typeof get === 'function' ? Reflect.apply(get, ctx, [name]) : undefined
+    },
     ...(ctx.approval === undefined ? {} : { approval: ctx.approval }),
     ...(askOfficer === undefined ? {} : { askOfficer }),
     ...(reportOfficer === undefined ? {} : { reportOfficer }),

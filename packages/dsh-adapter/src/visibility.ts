@@ -19,6 +19,7 @@ export function visibleMatches(
   agent: Agent, readVisible: boolean, webNames: readonly WebName[], commands: readonly string[],
   creating = false, collaboration?: ReadonlyMap<string, object>, rawSource?: { get(name: string, viewer?: object): unknown; getAll(viewer?: object): readonly { name?: unknown }[] },
   external?: readonly Readonly<{ name: string; mode: 'allow' | 'ask' | 'deny'; definition?: object }>[],
+  skill?: object,
 ): boolean {
   if (native === undefined) return false
   const catalog = rawSource ?? ctx.tools
@@ -41,6 +42,10 @@ export function visibleMatches(
   // Guard boundary.
   const externalNames = new Set((external ?? []).map(entry => entry.name))
   const nativeActual = actual.filter(name => !externalNames.has(name))
+  if (skill !== undefined) {
+    if (catalog.get('skill', agent) !== skill) return false
+    expected.add('skill')
+  }
   if (readVisible) expected.add(READ)
   if (!creating && nativeActual.length !== expected.size) return false
   if (new Set(actual).size !== actual.length || actual.includes(READ) !== readVisible) return false

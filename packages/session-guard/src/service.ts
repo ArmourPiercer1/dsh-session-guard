@@ -65,7 +65,7 @@ export type GuardSessionService = Readonly<{
   release?(request: GuardLeaseRef): Promise<GuardServiceResult<GuardLeaseView>>
   renew?(request: GuardLeaseRef): Promise<GuardServiceResult<GuardLeaseView>>
   status?(request: GuardLeaseRef): Promise<GuardServiceResult<GuardLeaseView>>
-  list?(request?: Readonly<{ consumer?: string }>): Promise<GuardServiceResult<readonly GuardLeaseView[]>>
+  list?(request: Readonly<{ consumer: string }>): Promise<GuardServiceResult<readonly GuardLeaseView[]>>
   pending?(request?: Readonly<{ leaseId?: string; sessionId?: string }>): Promise<GuardServiceResult<readonly GuardPendingAsk[]>>
   decide?(request: GuardDecision): Promise<GuardServiceResult<GuardPendingAsk>>
   subscribe?(request: Readonly<{ consumer?: string; listener: (snapshot: readonly GuardPendingAsk[]) => void }>): () => void

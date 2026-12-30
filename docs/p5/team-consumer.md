@@ -28,19 +28,19 @@
    - **A（需安全评审）**：Team preset 保留 Team 工具，增加 Guard 的 adopt/provider 契约，让 Guard 在 Team 会话中接管资源工具；Team 需拆分 tools-only provider，Guard 需证明 adopt 身份不可伪造且仍是唯一执行接入者。
    - **B**：Guard preset + Team tools-only provider；需要改变 Team 成员预设与成员身份/工具装配。
    - **C**：宿主新增多 provider preset 组合公开 API；当前公开契约不支持，属于 `CORE_SEAM_BLOCKER`，需要宿主变更。
-   在 A/B 方案完成独立安全评审或 C 的宿主 API 进入前，不能在当前 P5 中合并受管 Team 成员功能，也不能宣称“成员资格/审批目标传递/工具可见性”已实现。
+   在 A/B 方案的安全评审/补齐 PoC 负例或 C 的宿主 API 进入前，不能在当前 P5 中合并受管 Team 成员功能，也不能宣称“成员资格/审批目标传递/工具可见性”已实现。
 
 ## test-only 双 provider / Guard adopt PoC 结果（2026-12-30）
 
-PoC 分支 `poc/p5-dual-provider`（提交 `001d9f3`，未合 main）和报告 `.artifacts/research/p5-dual-provider-poc.md`；固定宿主 DSH 0.3.0-rc.1。**这是 PoC，不是产品，仍待独立复审。**
+PoC 分支 `poc/p5-dual-provider`（提交 `001d9f3`，未合 main）、报告 `.artifacts/research/p5-dual-provider-poc.md`、独立复核 `.artifacts/research/review-p5-dual-provider-poc.md`；固定宿主 DSH 0.3.0-rc.1。**这是 PoC，不是产品。独立复核确认主结论，但以下强断言已按复核降级/更正。**
 
-- **机械组合可行**：真实宿主中一个 preset 可以同时装 Guard reader 与第二个 tools-only provider。A（Team preset id + Guard reader）和 B（Guard preset + 模拟 Team fragment）各 12 项通过；工具可见/可调用、Guard read allow/deny、consumer lease/revoke 都通过。
+- **机械组合仅在 PoC 钩子下可行**：真实宿主中一个 preset 可以同时装 Guard reader 与第二个 tools-only provider。A/B 各 12 项运行通过，但它们只是同一 PoC hook/同一假 provider 的 id/name 变体，**A 没有真实 Team preset**；真实 coinstall 的 Team preset id 会 duplicate；这 24 项不是 24 个独立兼容检查。PoC 的 `pocDual` 是用户可配置的任意 plugin/tool 注入面，**必须删除，不能作为产品开关**。
 - **没有安全的 adopt 契约**：
   - 不声明额外工具时，trust 后 Team 工具被 Guard **静默隐藏**，不是 mount 时拒绝；
   - 声明 allowlist 后只按工具名放行；`team_read` 可用宿主 `fs` 读 Guard 拒绝的 `.dsh-guard/policy.yaml`，Guard 的 read 仍被拒。名称 allowlist 不能证明 provider 是 tools-only；
-  - 独立 isolate realm 中的第二个 `fs` provider 被宿主接纳，`team_exec` 可执行，Guard 看不到该执行面；宿主不会自动强制一个会话只有一个执行接入者；
-  - consumer ceiling 只接受 `SERVICE_TOOLS`：lease 生效时 `team_status` 被拒，revoke/close 又同时停掉 Team 工具。协作工具需要独立租约/效果/撤权语义。
-- **结论/需要宿主公开契约**：在只用公开导出、不改宿主且保持单执行所有者的前提下，当前 A/B 都不能安全落地。需要宿主侧组合契约：provider 效果/服务清单、mount 时拒绝未声明或带执行服务的 provider，以及带宿主签发身份/realm 的 admin adopt；不应发布模型可调用的 `sessionGuard.adopt`。若要求接受“信任 Team provider 不做技术校验”，这是产品安全边界变更，需要单独裁决。
+  - 独立 isolate realm 中的第二个 provider 可以发布 `fs` 服务槽位；当前 executor 用例只用了占位 marker，**没有证明真实 fs/执行面**，不能据此断言第二个真实执行面可用；但 host `fs` 可被 pass-through 工具直接使用这一点已由 `team_read` 证明。
+  - consumer ceiling 只接受 `SERVICE_TOOLS`：lease 生效时 `team_status` 被拒，revoke/close 又同时停掉 Team 工具。协作工具需要独立租约/效果/撤权语义；lifecycle 用例是 consumer lease close，不是 Guard 关闭，close 后 Team 工具仍在工具集中（未卸载）。
+- **结论/需要宿主公开契约**：主结论成立——在只用公开导出、不改宿主且保持单执行所有者的前提下，当前 A/B 都没有安全 adopt 契约。需要宿主侧组合契约：provider 效果/服务清单、mount 时拒绝未声明或带执行服务的 provider，以及带宿主签发身份/realm 的 admin adopt；不应发布模型可调用的 `sessionGuard.adopt`。若要求接受“信任 Team provider 不做技术校验”，这是产品安全边界变更，需要单独裁决。独立复核还指出本地 Node v24.21.0 低于宿主 engines `^24.22.3`；真实 fs/Guard disable/crash/A duplicate id 等负例需在受支持 Node 和真实 Team preset 上补齐后才能重新评估。
 - 未验证：真实 Team 宿主/服务/数据库、Team coinstall（现有测试仍期望 Guard/Team 互斥）、跨重启、consumer approval/limits、正式 Web/审批、多成员。即使宿主契约补齐，仍需 P5 验收和 P6 发布。
 
 ## 仍需完成（不属于本协议切片）

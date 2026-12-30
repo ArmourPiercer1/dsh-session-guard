@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createGuardSessionService, SERVICE_PROTOCOL } from '../../packages/session-guard/src/service.ts'
 
-function harness() {
+function harness(options = {}) {
   const agents = new Map()
   const sessionId = 'session-p5-contract'
   agents.set(sessionId, { session: { id: sessionId } })
@@ -19,7 +19,11 @@ function harness() {
       if (requested !== sessionId) throw new Error('session is not a Guard preset')
       return { trusted: true, revision: 1 }
     },
-    async retire(agent) { retireCalls += 1; assert.equal(agent.session.id, sessionId) },
+    async retire(agent) {
+      retireCalls += 1
+      assert.equal(agent.session.id, sessionId)
+      if (options.retireDelayMs) await new Promise(resolve => setTimeout(resolve, options.retireDelayMs))
+    },
   }
   return { sessionId, host, activation, getRetire: () => retireCalls, getCeiling: () => ceiling }
 }
@@ -68,7 +72,7 @@ test('P5 protocol v1.1 preserves P2 lease behavior and adds reservation/TTL voca
   } finally { dispose() }
 })
 
-test('reserve pins a tool ceiling and opaque subject until establish, and release is idempotent', async () => {
+test('reservation pins initial tools and opaque subject; P2 update may change the ceiling', async () => {
   const h = harness()
   const { service, dispose } = createGuardSessionService(h.host, h.activation)
   try {
@@ -90,6 +94,10 @@ test('reserve pins a tool ceiling and opaque subject until establish, and releas
     assert.equal(established.value.approval, 'host')
     assert.equal(established.value.subject.id, 'member-1')
     assert.deepEqual(established.value.tools, ['read'])
+    const widened = await service.update({ leaseId: established.value.leaseId, expectedRevision: 1, tools: ['bash'] })
+    assert.equal(widened.ok, true)
+    assert.deepEqual(widened.value.tools, ['bash'])
+    assert.equal(widened.value.revision, 2)
     const second = await service.reserve({ sessionId: h.sessionId, consumer: 'team', tools: ['read'] })
     assert.equal(second.ok, false)
     assert.equal(second.error.code, 'CONFLICT')
@@ -124,6 +132,9 @@ test('unsupported limits/consumer approval and invalid subject/TTL fail closed',
     const invalidTtl = await service.reserve({ sessionId: h.sessionId, consumer: 'c', leaseTtlMs: 1 })
     assert.equal(invalidTtl.ok, false)
     assert.equal(invalidTtl.error.code, 'INVALID_REQUEST')
+    const noConsumerList = await service.list({})
+    assert.equal(noConsumerList.ok, false)
+    assert.equal(noConsumerList.error.code, 'INVALID_REQUEST')
     const unmanaged = await service.establish({ sessionId: 'unknown', consumer: 'c' })
     assert.equal(unmanaged.ok, false)
     assert.equal(unmanaged.error.code, 'UNAVAILABLE')
@@ -154,5 +165,43 @@ test('a lapsed TTL denies calls, cannot renew, and requires release before re-es
     assert.equal(released.value.state, 'closed')
     const fresh = await service.establish({ sessionId: h.sessionId, consumer: 'ttl', tools: ['read'] })
     assert.equal(fresh.ok, true)
+  } finally { dispose() }
+})
+
+test('a lapsed lease is classified synchronously even when the timer has not run (H1)', async () => {
+  const h = harness()
+  const { service, dispose } = createGuardSessionService(h.host, h.activation)
+  try {
+    const lease = await service.establish({ sessionId: h.sessionId, consumer: 'lazy', tools: ['read'], leaseTtlMs: 1_000 })
+    assert.equal(lease.ok, true)
+    const until = Date.now() + 1_100
+    while (Date.now() < until) { /* block the event loop past expiresAt */ }
+    assert.equal(h.getCeiling()({ agent: { session: { id: h.sessionId } }, name: 'read' }), 'session guard lease expired')
+    const renew = await service.renew({ leaseId: lease.value.leaseId })
+    assert.equal(renew.ok, false)
+    assert.equal(renew.error.code, 'EXPIRED')
+    const status = await service.status({ leaseId: lease.value.leaseId })
+    assert.equal(status.value.state, 'expired')
+  } finally { dispose() }
+})
+
+test('a concurrent close blocks update/renew and does not roll back revision (M1)', async () => {
+  const h = harness({ retireDelayMs: 100 })
+  const { service, dispose } = createGuardSessionService(h.host, h.activation)
+  try {
+    const lease = await service.establish({ sessionId: h.sessionId, consumer: 'close-race', tools: ['read'], leaseTtlMs: 60_000 })
+    assert.equal(lease.ok, true)
+    const closing = service.close({ leaseId: lease.value.leaseId })
+    const update = await service.update({ leaseId: lease.value.leaseId, expectedRevision: 1, tools: ['bash'] })
+    assert.equal(update.ok, false)
+    assert.equal(update.error.code, 'CONFLICT')
+    const renew = await service.renew({ leaseId: lease.value.leaseId })
+    assert.equal(renew.ok, false)
+    assert.equal(renew.error.code, 'CONFLICT')
+    const closed = await closing
+    assert.equal(closed.ok, true)
+    assert.equal(closed.value.state, 'closed')
+    assert.equal(closed.value.revision, 2)
+    assert.equal(h.getRetire(), 1)
   } finally { dispose() }
 })

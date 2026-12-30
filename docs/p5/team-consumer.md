@@ -7,11 +7,11 @@
 `packages/session-guard/src/service.ts` 在不改变 P2 调用与默认行为的前提下新增：
 
 - `SERVICE_PROTOCOL.minor = 1`；`capabilities` 报告 `transport: in-process`、`visibility: deny-only`、`approval: host`，新增 features `reserve/status/list/lease-ttl/renew/release`。
-- `reserve` 在首次建立租约前 pin 工具上限、TTL 和不透明 `subject`（只审计/展示，Guard 不解释成员角色）；不检查/激活会话；5 分钟未消费被清理，`establish` 必须消费 reservation。
+- `reserve` 为首次 `establish` pin **初始**工具上限、TTL 和不透明 `subject`（仅保存/回显，供消费者写入自己的审计；Guard 无审计 sink，不解释成员角色）；不检查/激活会话；5 分钟未消费被清理，`establish` 必须消费 reservation。后续工具变更仍按 P2 语义走 `update`（允许放宽并递增 revision）；reservation 不是不可放宽的硬上限，硬上限/可见性留给 G2。当前没有取消 reservation 的 API，失败路径需等 5 分钟或先 establish 再 release。
 - `establish` 支持 `reservationId`；不传任何新字段时保持 P2 行为。`subject` 只能有界字符串；archive/team/role 不被 Guard 解释为权限。
-- `leaseTtlMs` 有界 TTL（1s–24h），到期转 `expired`、清空工具、拒绝调用，并请求 Guard 释放激活；消费者用 `renew` 续期；`release` 幂等释放协商租约，不影响 P2 的用户策略信任；`status/list` 查询租约。
+- `leaseTtlMs` 有界 TTL（1s–24h）：到期判定是**读取/执行路径上的惰性检查**（`expiresAt <= now` 即视为 expired），定时器只作后台退休；过期后清空工具、拒绝调用、不能 renew，并异步请求 Guard 释放激活（retire 失败也不会恢复工具，只能新 establish/re-arm）。消费者可用 `renew` 在未过期时续期；`release` 与 `close` 当前语义相同，都会 retire Guard 执行绑定并置 closed（幂等），不影响 P2 的用户策略信任；`status/list` 查询租约。`list` 必填调用方 `consumer`，只返回该消费者的租约；P2 的 leaseId 仍是能力凭证，服务不做调用者认证。
 - **明确拒绝**（fail closed，不静默降级）：`limits` 路径/效果上限和 `approval: {kind:'consumer'}` 在当前协议切片返回 `UNAVAILABLE`；`visibility` 仍是 `deny-only`，`reserve` 不隐藏已激活会话的工具。协议类型保留 `pending/decide/subscribe` 可选形状，但服务尚未实现，features 不声称支持。
-- `tests/p5/service-contract.test.mjs` 覆盖 P2 兼容、reservation/ttl/status/list/release、非法 subject/TTL、未支持 limits/consumer approval、到期拒绝对话与重建顺序；`npm run p5:unit`。真实宿主与 Team 集成测试尚未加入。
+- `tests/p5/service-contract.test.mjs` 覆盖 P2 兼容、reservation/ttl/status/list/release、非法 subject/TTL、未支持 limits/consumer approval、到期拒绝对话与重建顺序、H1 定时器未跑时的惰性过期、M1 close 竞态；`npm run p5:unit`（6 项）。真实宿主 P5 契约、Team 集成测试尚未加入。
 
 ## CORE_SEAM_BLOCKER：Team 受管成员与 Guard 执行的所有权
 

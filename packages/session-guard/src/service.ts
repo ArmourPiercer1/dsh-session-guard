@@ -153,6 +153,7 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
   const reservationBySession = new Map<string, string>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   const reservationTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const closing = new Set<string>()
   const clearTimer = (leaseId: string): void => {
     const timer = timers.get(leaseId)
     if (timer !== undefined) { clearTimeout(timer); timers.delete(leaseId) }
@@ -171,17 +172,27 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
     const agent = host.agents.get(sessionId)
     if (agent !== undefined) await activation.retire(agent)
   }
+  const overdue = (record: LeaseRecord): boolean =>
+    record.state === 'active' && record.expiresAt !== undefined && record.expiresAt <= Date.now()
   const expire = (leaseId: string): void => {
     const record = leases.get(leaseId)
-    if (record === undefined || record.state !== 'active') return
+    if (record === undefined || record.state !== 'active' || closing.has(leaseId) || !overdue(record)) return
     const next: LeaseRecord = { ...record, state: 'expired', tools: Object.freeze([]), revision: record.revision + 1 }
     leases.set(leaseId, next)
     clearTimer(leaseId)
     void retire(record.sessionId).catch(() => {})
   }
+  // Timers are only a background retirement convenience. Every read/execute
+  // path must classify a lapsed lease synchronously, even if the event loop
+  // was blocked and the timer has not run yet.
+  const syncExpiry = (record: LeaseRecord): LeaseRecord => {
+    if (closing.has(record.leaseId)) return leases.get(record.leaseId) ?? record
+    if (overdue(record)) expire(record.leaseId)
+    return leases.get(record.leaseId) ?? record
+  }
   const scheduleLease = (record: LeaseRecord): void => {
     clearTimer(record.leaseId)
-    if (record.state !== 'active' || record.expiresAt === undefined) return
+    if (record.state !== 'active' || record.expiresAt === undefined || closing.has(record.leaseId)) return
     const timer = setTimeout(() => expire(record.leaseId), Math.max(0, record.expiresAt - Date.now()))
     timer.unref?.()
     timers.set(record.leaseId, timer)
@@ -200,8 +211,10 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
     if (!sessionId) return undefined
     const id = bySession.get(sessionId)
     if (id === undefined) return undefined
-    const lease = leases.get(id)
-    if (lease === undefined) return undefined
+    const initial = leases.get(id)
+    if (initial === undefined) return undefined
+    if (closing.has(initial.leaseId)) return 'session guard lease closing'
+    const lease = syncExpiry(initial)
     if (lease.state === 'revoked') return 'session guard lease revoked'
     if (lease.state === 'closed') return 'session guard lease closed'
     if (lease.state === 'expired') return 'session guard lease expired'
@@ -227,11 +240,16 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
     }
     const priorId = bySession.get(sessionId)
     if (priorId !== undefined) {
-      const prior = leases.get(priorId)
-      if (prior !== undefined && prior.state !== 'closed') {
-        if (prior.state === 'revoked') return fail('CONFLICT', 'close the revoked consumer lease before establishing a new one')
-        if (prior.state === 'expired') return fail('CONFLICT', 'release or close the expired consumer lease before establishing a new one')
-        return fail('CONFLICT', 'the session already has an active consumer lease')
+      const found = leases.get(priorId)
+      if (found !== undefined) {
+        const prior = syncExpiry(found)
+        if (prior.state !== 'closed') {
+          if (prior.state === 'revoked') return fail('CONFLICT', 'close the revoked consumer lease before establishing a new one')
+          if (prior.state === 'expired') return fail('CONFLICT', 'release or close the expired consumer lease before establishing a new one')
+          return fail('CONFLICT', closing.has(prior.leaseId)
+            ? 'the session consumer lease is closing'
+            : 'the session already has an active consumer lease')
+        }
       }
     }
     if (reservationBySession.has(sessionId)) return fail('CONFLICT', 'the session has a pending consumer reservation')
@@ -243,11 +261,18 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
     const record = leases.get(ref.leaseId)
     if (record === undefined) return fail('NOT_FOUND', 'consumer lease not found')
     if (record.state === 'closed') return { ok: true, value: view(record) }
+    if (closing.has(record.leaseId)) return fail('CONFLICT', 'consumer lease is closing')
+    closing.add(record.leaseId)
+    clearTimer(record.leaseId)
     try { await retire(record.sessionId) } catch (error) {
+      closing.delete(record.leaseId)
+      const current = leases.get(record.leaseId) ?? record
+      scheduleLease(current)
       return fail('UNAVAILABLE', `could not close Guard activation: ${error instanceof Error ? error.message : String(error)}`)
     }
-    clearTimer(record.leaseId)
-    const next: LeaseRecord = { ...record, tools: [], state: 'closed', revision: record.revision + 1 }
+    const current = leases.get(record.leaseId) ?? record
+    closing.delete(record.leaseId)
+    const next: LeaseRecord = { ...current, tools: [], state: 'closed', revision: current.revision + 1, leaseTtlMs: undefined, expiresAt: undefined }
     leases.set(record.leaseId, next)
     return { ok: true, value: view(next) }
   }
@@ -362,8 +387,10 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       if (!validText(leaseId, 128) || typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) return fail('INVALID_REQUEST', 'leaseId and expectedRevision are required')
       const parsed = validTools(tools)
       if (parsed === undefined || request.tools === undefined) return fail('INVALID_REQUEST', 'tools must be a duplicate-free subset of supported Guard tools')
-      const recordValue = leases.get(leaseId)
-      if (recordValue === undefined) return fail('NOT_FOUND', 'consumer lease not found')
+      const found = leases.get(leaseId)
+      if (found === undefined) return fail('NOT_FOUND', 'consumer lease not found')
+      if (closing.has(leaseId)) return fail('CONFLICT', 'consumer lease is closing')
+      const recordValue = syncExpiry(found)
       if (recordValue.state === 'closed') return fail('CLOSED', 'consumer lease is closed')
       if (recordValue.state === 'revoked') return fail('CONFLICT', 'consumer lease was revoked')
       if (recordValue.state === 'expired') return fail('EXPIRED', 'consumer lease expired')
@@ -375,8 +402,10 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
     async revoke(request) {
       const ref = sessionOf(request)
       if (ref === undefined) return fail('INVALID_REQUEST', 'leaseId is required')
-      const recordValue = leases.get(ref.leaseId)
-      if (recordValue === undefined) return fail('NOT_FOUND', 'consumer lease not found')
+      const found = leases.get(ref.leaseId)
+      if (found === undefined) return fail('NOT_FOUND', 'consumer lease not found')
+      if (closing.has(ref.leaseId)) return fail('CONFLICT', 'consumer lease is closing')
+      const recordValue = syncExpiry(found)
       if (recordValue.state === 'closed') return fail('CLOSED', 'consumer lease is closed')
       if (recordValue.state === 'revoked' || recordValue.state === 'expired') return { ok: true, value: view(recordValue) }
       clearTimer(recordValue.leaseId)
@@ -389,8 +418,10 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
     async renew(request) {
       const ref = sessionOf(request)
       if (ref === undefined) return fail('INVALID_REQUEST', 'leaseId is required')
-      const recordValue = leases.get(ref.leaseId)
-      if (recordValue === undefined) return fail('NOT_FOUND', 'consumer lease not found')
+      const found = leases.get(ref.leaseId)
+      if (found === undefined) return fail('NOT_FOUND', 'consumer lease not found')
+      if (closing.has(ref.leaseId)) return fail('CONFLICT', 'consumer lease is closing')
+      const recordValue = syncExpiry(found)
       if (recordValue.state === 'closed') return fail('CLOSED', 'consumer lease is closed')
       if (recordValue.state === 'revoked') return fail('CONFLICT', 'consumer lease was revoked')
       if (recordValue.state === 'expired') return fail('EXPIRED', 'consumer lease expired')
@@ -405,13 +436,13 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       if (ref === undefined) return fail('INVALID_REQUEST', 'leaseId is required')
       const recordValue = leases.get(ref.leaseId)
       if (recordValue === undefined) return fail('NOT_FOUND', 'consumer lease not found')
-      return { ok: true, value: view(recordValue) }
+      return { ok: true, value: view(syncExpiry(recordValue)) }
     },
     async list(request) {
-      if (request !== undefined && !record(request)) return fail('INVALID_REQUEST', 'list request must be an object')
-      const consumer = (request as { consumer?: unknown } | undefined)?.consumer
-      if (consumer !== undefined && !validText(consumer)) return fail('INVALID_REQUEST', 'consumer must be a bounded string')
-      const values = [...leases.values()].filter(item => consumer === undefined || item.consumer === consumer).map(view)
+      if (!record(request)) return fail('INVALID_REQUEST', 'list request must be an object with the calling consumer')
+      const consumer = (request as { consumer?: unknown }).consumer
+      if (!validText(consumer)) return fail('INVALID_REQUEST', 'consumer must be a bounded string')
+      const values = [...leases.values()].filter(item => item.consumer === consumer).map(item => view(syncExpiry(item)))
       return { ok: true, value: Object.freeze(values) }
     },
   }
@@ -421,7 +452,7 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       try { stopCeiling() } catch {}
       for (const timer of timers.values()) clearTimeout(timer)
       for (const timer of reservationTimers.values()) clearTimeout(timer)
-      timers.clear(); reservationTimers.clear(); reservations.clear(); reservationBySession.clear(); leases.clear(); bySession.clear()
+      timers.clear(); reservationTimers.clear(); closing.clear(); reservations.clear(); reservationBySession.clear(); leases.clear(); bySession.clear()
     },
   })
 }

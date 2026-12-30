@@ -8,6 +8,7 @@
 // messages; each matching rule keeps its own cursor, and repeatLast reuses its
 // last response. A response may delay before streaming; an aborted signal
 // ends the attempt without emitting a completion.
+import { createHash } from 'node:crypto'
 import { appendFileSync, readFileSync } from 'node:fs'
 
 export const name = 'p0-mock-model'
@@ -145,11 +146,21 @@ export function apply(ctx, config) {
       const rule = selectRule(options)
       const response = nextResponse(rule, options)
       const toolNames = (options.tools ?? []).map(tool => tool.name)
+      const toolSchemaText = JSON.stringify(options.tools ?? [])
+      const systemText = (options.messages ?? [])
+        .filter(message => message?.role === 'system')
+        .flatMap(message => (message?.content ?? []).filter(block => block?.type === 'text').map(block => block.text))
+        .join('\n')
       log({
         type: 'request', provider: options.provider, model: options.model,
         sessionId: options.sessionId, purpose: options.purpose, toolNames,
         rule: Array.isArray(script.rules) ? script.rules.indexOf(rule) : null,
         messageCount: (options.messages ?? []).length,
+        hostToolSchemaCount: (options.tools ?? []).length,
+        hostToolSchemaBytes: Buffer.byteLength(toolSchemaText, 'utf8'),
+        hostToolSchemaSha256: createHash('sha256').update(toolSchemaText).digest('hex'),
+        hostMessageBytes: Buffer.byteLength(JSON.stringify(options.messages ?? []), 'utf8'),
+        hostSystemPromptBytes: Buffer.byteLength(systemText, 'utf8'),
         delayMs: response?.delayMs ?? 0,
       })
       if (response?.delayMs > 0) await sleep(response.delayMs, options.signal)

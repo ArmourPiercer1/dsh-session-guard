@@ -27,4 +27,5 @@ jobs:
       - run: npm run p1:ordinary
       - run: npm run p2:gate
       - run: npm run p6:approval-card
+      - run: npm run p6:schema-size
       - run: npm run p2:service

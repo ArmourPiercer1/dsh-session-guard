@@ -40,7 +40,7 @@ Guard preset 通过 `claimBuiltin`/`removeBuiltin` 认领 `guard-skills` 与 rea
 
 - 工具说明在激活时生成；运行中新增/改名技能不会更新当前模型可见列表，需新激活重新确认；已列技能的正文修改会直接加载新正文。
 - 没有单独的 `skill-catalog` 消息/客户端呈现；当前以工具说明承载可发现技能列表，且说明只在激活时生成（新技能/改名需新激活，正文修改即时读取；动态 pre-step 刷新仍待补）。
-- 真实宿主技能审批卡（当前用 `ctx.approval.request` 测试桩验证 allow/reject 网关）、ask 频率限制、session-only trust 重载的 H-1 Medium、跨工作区/跨会话矩阵、`exec.host` 技能支持、100 external+10 MCP+10 skills 组合、文件删除/改名后的动态说明刷新仍待补齐；这些按复核意见作为 P6 发布门禁。P4 H5/P5.2/P6 发布也未完成。
+- 真实宿主技能审批卡已由 [approval-card.md](approval-card.md) 覆盖（Allow once/Reject、拒绝前不加载、新审批 key、取消/不可用通道、安全文本）；ask 频率限制、session-only trust 重载的 H-1 Medium、`exec.host` 技能支持、MCP ask 真实卡、文件删除/改名后的动态说明刷新仍待补齐；跨工作区最小用例已由 [isolation.md](isolation.md) 覆盖，同工作区多会话矩阵仍开放；这些按复核意见作为 P6 发布门禁。P4 H5/P5.2/P6 发布也未完成。
 
 ## 验证
 

@@ -1,0 +1,171 @@
+diff --git a/packages/dsh-adapter/src/tools.ts b/packages/dsh-adapter/src/tools.ts
+index 7a7f758..1939c1a 100644
+--- a/packages/dsh-adapter/src/tools.ts
++++ b/packages/dsh-adapter/src/tools.ts
+@@ -1,3 +1,4 @@
++import {dropStatus,statusCall} from './diagnostic.ts'
+ import { fileChanges, mutationsFor, type Mutation } from './file-changes.ts'
+ import { nativeLifetime, type NativeSession, webLifetime } from './dispose.ts'
+ import { AsyncLocalStorage } from 'node:async_hooks'
+@@ -330,6 +331,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
+   function release(agent: Agent, lease: Lease): void {
+     if (leases.get(agent) !== lease) return
+     leases.delete(agent)
++    dropStatus(agent)
+     machines.detach(agent, lease.native)
+     const stop = pins.get(lease)
+     pins.delete(lease)
+@@ -361,6 +363,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
+           return !exec.host && lease.pinned.includes(exec.name) && exec.definition === installed.get(exec.name)
+             ? undefined : 'managed program refused'
+         }
++        if (statusCall(exec)) return undefined
+         if (exec.name === READ) return lease.readVisible && !exec.host ? undefined : DENIED
+         return 'managed tool not enabled'
+       }
+diff --git a/packages/dsh-adapter/src/visibility.ts b/packages/dsh-adapter/src/visibility.ts
+index 2f1eda0..707be13 100644
+--- a/packages/dsh-adapter/src/visibility.ts
++++ b/packages/dsh-adapter/src/visibility.ts
+@@ -1,3 +1,4 @@
++import {statusOf,rawFor} from './diagnostic.ts'
+ import type { Agent, Host, WebName } from './services.ts'
+ import { present } from './identity.ts'
+
+@@ -20,16 +21,19 @@ export function visibleMatches(
+   creating = false,
+ ): boolean {
+   if (native === undefined) return false
+-  const visible = ctx.tools.getAll(agent)
++  const catalog = rawFor(agent) ?? ctx.tools
++  const visible = catalog.getAll(agent)
+   const actual = visible.map(tool => tool.name)
+   const expected = new Set<string>([...webNames, ...commands])
+   for (const name of commands) {
+-    if (!installed.has(name) || ctx.tools.get(name, agent) !== installed.get(name)) return false
++    if (!installed.has(name) || catalog.get(name, agent) !== installed.get(name)) return false
+   }
++  const status=statusOf(agent)
++  if(status){ if(catalog.get('team_status',agent)!==status) return false; expected.add('team_status') }
+   if (readVisible) expected.add(READ)
+   if (!creating && actual.length !== expected.size) return false
+   if (new Set(actual).size !== actual.length || actual.includes(READ) !== readVisible) return false
+   if (!actual.every(name => expected.has(name))) return false
+-  if (readVisible) return ctx.tools.get(READ, agent) === native.value
+-  return ctx.tools.get(READ, agent) !== native.value
++  if (readVisible) return catalog.get(READ, agent) === native.value
++  return catalog.get(READ, agent) !== native.value
+ }
+diff --git a/packages/session-guard/src/service.ts b/packages/session-guard/src/service.ts
+index 17bea36..3c3e3ec 100644
+--- a/packages/session-guard/src/service.ts
++++ b/packages/session-guard/src/service.ts
+@@ -1,3 +1,4 @@
++import {bindStatus,statusCall,stageProbe,activateProbe,revokeProbe,closeProbe} from '../../dsh-adapter/src/diagnostic.ts'
+ // Consumer-facing session service. Guard remains the sole execution owner.
+ // P2 consumers get lease/tool-ceiling/revoke/close. P5 adds optional protocol
+ // v1.1 fields for opaque subject labels, reservations and lease TTLs while
+@@ -215,6 +216,7 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
+     if (initial === undefined) return undefined
+     if (closing.has(initial.leaseId)) return 'session guard lease closing'
+     const lease = syncExpiry(initial)
++    if ((lease.state==='active'||lease.state==='revoked') && statusCall(exec)) return undefined
+     if (lease.state === 'revoked') return 'session guard lease revoked'
+     if (lease.state === 'closed') return 'session guard lease closed'
+     if (lease.state === 'expired') return 'session guard lease expired'
+@@ -264,6 +266,7 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
+     if (closing.has(record.leaseId)) return fail('CONFLICT', 'consumer lease is closing')
+     closing.add(record.leaseId)
+     clearTimer(record.leaseId)
++    closeProbe(host.agents.get(record.sessionId))
+     try { await retire(record.sessionId) } catch (error) {
+       closing.delete(record.leaseId)
+       const current = leases.get(record.leaseId) ?? record
+@@ -276,7 +279,7 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
+     leases.set(record.leaseId, next)
+     return { ok: true, value: view(next) }
+   }
+-  const service: GuardSessionService = {
++  const service: GuardSessionService = { stageProbe,
+     protocol: SERVICE_PROTOCOL,
+     capabilities: () => Object.freeze({
+       protocol: SERVICE_PROTOCOL, tools: SERVICE_TOOLS, backends: ['landlock', 'bwrap'],
+@@ -376,9 +379,10 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
+         ...(effectiveSubject === undefined ? {} : { subject: effectiveSubject }),
+         ...(effectiveTtl === undefined ? {} : { leaseTtlMs: effectiveTtl, expiresAt: Date.now() + effectiveTtl }),
+       }
++      if(body.consumer==='probe') bindStatus(agent)
+       leases.set(leaseId, recordValue); bySession.set(body.sessionId, leaseId)
+       if (reservationId !== undefined) dropReservation(reservationId)
+-      scheduleLease(recordValue)
++      scheduleLease(recordValue); activateProbe(agent)
+       return { ok: true, value: view(recordValue) }
+     },
+     async update(request) {
+@@ -409,6 +413,7 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
+       if (recordValue.state === 'closed') return fail('CLOSED', 'consumer lease is closed')
+       if (recordValue.state === 'revoked' || recordValue.state === 'expired') return { ok: true, value: view(recordValue) }
+       clearTimer(recordValue.leaseId)
++      revokeProbe(host.agents.get(recordValue.sessionId))
+       const next: LeaseRecord = { ...recordValue, tools: [], state: 'revoked', revision: recordValue.revision + 1 }
+       leases.set(recordValue.leaseId, next)
+       return { ok: true, value: view(next) }
+@@ -449,6 +454,7 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
+   return Object.freeze({
+     service: Object.freeze(service),
+     dispose() {
++      for(const id of bySession.keys())closeProbe(host.agents.get(id))
+       try { stopCeiling() } catch {}
+       for (const timer of timers.values()) clearTimeout(timer)
+       for (const timer of reservationTimers.values()) clearTimeout(timer)
+diff --git a/packages/dsh-adapter/src/diagnostic.ts b/packages/dsh-adapter/src/diagnostic.ts
+new file mode 100644
+index 0000000..d24bfc1
+--- /dev/null
++++ b/packages/dsh-adapter/src/diagnostic.ts
+@@ -0,0 +1,45 @@
++// Non-shipping diagnostic, fixed data only. No caller-supplied tool or callback.
++const pins = new WeakMap()
++export function bindStatus(agent) {
++ const source=Object.freeze({state:"ready"})
++ const tool=Object.freeze({
++  name:"team_status",description:"Read the fixed, synthetic team state",parameters:{type:"object",properties:{},required:[]},
++  output:{schema:{type:"string"},render:(_,value)=>[{type:"text",text:value}]},
++  async execute(){if(pins.get(agent)?.tool!==tool)throw Error("retired");return JSON.stringify(source)}
++ })
++ if(pins.has(agent)||agent.ctx.tools.get("team_status",agent))throw Error("occupied")
++ const off=agent.ctx.tools.register(tool)
++ pins.set(agent,{tool,off})
++}
++export function dropStatus(agent){closeProbe(agent);const saved=pins.get(agent); pins.delete(agent);saved?.off()}
++export function statusOf(agent){return pins.get(agent)?.tool}
++export function statusCall(exec){return !exec.host && exec.name==="team_status" && !!exec.definition && exec.definition===statusOf(exec.agent)}
++
++// Probe only: the DSH root holds no ToolsService reference and never calls ctx.tools.
++const gates = new WeakMap()
++export function stageProbe(scope,agent){
++ let raw
++ const allow = new Set()
++ const root = {
++   register(){throw Error("direct registration not supported")},
++   include(source){if(raw)throw Error("another source");raw=source;return ()=>{raw=undefined}},
++   get(name,viewer){const d=raw?.get(name,viewer);return viewer===agent&&allow.has(d)?d:undefined},
++   getAll(viewer){return viewer===agent ? raw?.getAll(viewer).filter(d=>allow.has(d))??[] : []}
++ }
++ const off=scope.tools.setRoot(root)
++ gates.set(agent,{allow,raw,off})
++ return ()=>{allow.clear();off()}
++}
++export function rawFor(agent){return gates.get(agent)?.raw}
++export function activateProbe(agent){
++ const g=gates.get(agent)
++ if(!g)return
++ const def=g.raw.get("read",agent),diag=statusOf(agent)
++ if(!def||!diag||g.raw.get("team_status",agent)!==diag)throw Error("incomplete")
++ g.allow.add(def);g.allow.add(diag)
++}
++export function revokeProbe(agent){
++ const g=gates.get(agent);if(!g)return
++ g.allow.clear();const diag=statusOf(agent);if(diag)g.allow.add(diag)
++}
++export function closeProbe(agent){gates.get(agent)?.allow.clear()}

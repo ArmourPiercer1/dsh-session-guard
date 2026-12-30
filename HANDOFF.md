@@ -1,5 +1,9 @@
 # 开发交接
 
+## P5 复核 · 单预设与 Agent 工具注册表
+
+[Issue #16](https://github.com/ArmourPiercer1/dsh-session-guard/issues/16) 的[复跑入口和证据](tests/p5/scoped-root/README.md)提供了一条可以继续验证的路径。Guard 独占执行，协作工具固定，按 Agent 和定义对象发布。下一步用真实 Team 做 Leader 与 Member 最小闭环，保持任意 provider 注入和通用 adopt 禁用。实验补丁只用于隔离副本，主线服务没有新增能力。P4 遗留、P5 验收和 P6 仍未完成。
+
 2026-12-30，工程准备阶段。用户本轮优先要求建仓、约束、设计和可接手 PR。暂不迁移运行代码、不改变 Team 行为、不发布产品。
 
 ## 已知基线

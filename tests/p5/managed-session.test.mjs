@@ -286,3 +286,37 @@ test('concurrent managed binds after the mount await cannot leave two active bin
     assert.deepEqual([...h.teamRegistrations.keys()], results[0].ok ? ['team_status'] : ['team_report'])
   } finally { h.dispose() }
 })
+
+
+test('collaboration set release while bind mount is in flight cannot strand an active binding', async () => {
+  let releaseMount
+  const mountGate = new Promise(resolve => { releaseMount = resolve })
+  const h = environment({ mount: async () => { await mountGate } })
+  try {
+    const reg = await register(h.service)
+    assert.equal(reg.ok, true)
+    const pending = h.service.bindManagedSession({
+      version: 1, setId: reg.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 1, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a',
+      role: 'member', allowedTools: ['team_status'],
+    })
+    const released = await h.service.releaseCollaborationSet({ setId: reg.value.setId })
+    assert.equal(released.ok, true)
+    releaseMount()
+    const result = await pending
+    assert.equal(result.ok, false)
+    assert.equal(result.error.code, 'UNAVAILABLE')
+    assert.equal(h.teamRegistrations.size, 0)
+    const reregistered = await register(h.service)
+    assert.equal(reregistered.ok, true)
+    const retry = await h.service.bindManagedSession({
+      version: 1, setId: reregistered.value.setId, agent: h.agent, presetId: MANAGED_PRESET_ID,
+      sessionId: SESSION, generation: 1, instanceId: 'instance-a', teamId: 'team-a', memberId: 'member-a',
+      role: 'member', allowedTools: ['team_status'],
+    })
+    assert.equal(retry.ok, true)
+  } finally {
+    releaseMount?.()
+    h.dispose()
+  }
+})

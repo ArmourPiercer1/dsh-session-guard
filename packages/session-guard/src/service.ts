@@ -821,6 +821,13 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
         for (const entry of registeredTools.values()) { try { entry.dispose() } catch {} }
         return fail('GENERATION_CONFLICT', 'generation must advance when a managed binding is replaced')
       }
+      // A Team unload can release the fixed set while the preset mount was
+      // awaiting. Never leave a binding pointing at a set that is no longer
+      // registered (it would fail closed but be impossible to repair).
+      if (collaboration !== set) {
+        for (const entry of registeredTools.values()) { try { entry.dispose() } catch {} }
+        return fail('UNAVAILABLE', 'the trusted Team collaboration set was released while binding was prepared')
+      }
       const bindingId = randomUUID()
       const recordValue: ManagedBindingRecord = {
         bindingId, sessionId: body.sessionId, setId: body.setId, presetId: managedPresetId,

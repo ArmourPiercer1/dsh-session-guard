@@ -28,6 +28,28 @@ function harness(options = {}) {
   return { sessionId, host, activation, getRetire: () => retireCalls, getCeiling: () => ceiling }
 }
 
+
+test('P2 update changes the tool ceiling without renewing the consumer TTL', async () => {
+  const h = harness()
+  const { service, dispose } = createGuardSessionService(h.host, h.activation)
+  try {
+    const established = await service.establish({
+      sessionId: h.sessionId, consumer: 'update-ttl', tools: ['read'], leaseTtlMs: 1_000,
+    })
+    assert.equal(established.ok, true)
+    await new Promise(resolve => setTimeout(resolve, 300))
+    const updated = await service.update({
+      leaseId: established.value.leaseId, expectedRevision: established.value.revision, tools: ['read', 'write'],
+    })
+    assert.equal(updated.ok, true)
+    assert.equal(updated.value.revision, 2)
+    await new Promise(resolve => setTimeout(resolve, 900))
+    const status = await service.status({ leaseId: established.value.leaseId })
+    assert.equal(status.ok, true)
+    assert.equal(status.value.state, 'expired')
+  } finally { dispose() }
+})
+
 test('P5 protocol v1.2 preserves P2/v1.1 lease behavior and advertises managed features', async () => {
   const h = harness()
   const { service, dispose } = createGuardSessionService(h.host, h.activation)

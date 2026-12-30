@@ -504,9 +504,13 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     const requiresApproval = shown.some(entry => entry.mode === 'ask')
     let disposed = false
     const disposeTool = () => { if (disposed) return; disposed = true; dispose() }
+    const rawDescription = `Load one of the Guard-approved, currently available workspace skills by exact name:\n${shown.map(entry => `- ${entry.name} — ${(descriptions.get(entry.name) ?? '').slice(0, 200)}`).join('\n')}${requiresApproval ? '\nSome names require human approval before loading.' : ''}`
+    const description = Buffer.byteLength(rawDescription, 'utf8') <= 16 * 1024
+      ? rawDescription
+      : Buffer.from(rawDescription, 'utf8').subarray(0, 16 * 1024 - 3).toString('utf8') + '...'
     const definition = Object.freeze({
       name: 'skill',
-      description: `Load one of the Guard-approved, currently available workspace skills by exact name:\n${shown.map(entry => `- ${entry.name} — ${(descriptions.get(entry.name) ?? '').slice(0, 200)}`).join('\n')}${requiresApproval ? '\nSome names require human approval before loading.' : ''}`,
+      description,
       parameters: {
         type: 'object', additionalProperties: false, required: ['name'],
         properties: { name: { type: 'string', description: 'Exact Guard-approved workspace skill name.' } },

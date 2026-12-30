@@ -90,7 +90,7 @@ Guard 插件通过 Cordis `ctx.provide('sessionGuard', ...)` 提供版本化服�
 - `revoke` 后真实 read 调用被租约拒绝，且必须 `close` 后才能重新建立租约；
 - `close`、重复 `close` 幂等；即使通过 Guard 状态接口重新绑定，closed 租约仍拒绝后续工具调用；关闭后新的 `establish` 租约恢复 `read`。
 
-当前协议只实现 P2 所需的建立、权限变更、撤权、关闭四个生命周期。`establish` 只接受已经由宿主信任的 Guard 会话；`revoke` 后同一会话需先 `close` 才能重新 `establish`，测试覆盖了该冲突和 close 后可重建。`close` 后即使 Guard 状态接口重新绑定，closed 租约仍阻断调用；新 `establish` 才恢复一个合法租约。close 会先要求 Guard 释放当前绑定，用户 Guard 面板若继续工作需要重新通过状态接口 re-arm（测试中在 close 后显式调用过该接口）；消费者插件崩溃/卸载时租约不会自动释放，需要重新加载消费者并显式 close/重新建立，这项监督/订阅能力留给 P5。查询/订阅、路径级消费者上限、审批身份传递、把消费者上限映射为工具隐藏，以及远程认证属于后续阶段（尤其 P5 Team 消费者）的协议扩展；当前 `sessionGuard` 服务版本与接口是后续扩展的基线。
+当前协议只实现 P2 所需的建立、权限变更、撤权、关闭四个生命周期。`establish` 只接受已经由宿主信任的 Guard 会话；`revoke` 后同一会话需先 `close` 才能重新 `establish`，测试覆盖了该冲突和 close 后可重建。`close` 后即使 Guard 状态接口重新绑定，closed 租约仍阻断调用；新 `establish` 才恢复一个合法租约。close 会先要求 Guard 释放当前绑定，用户 Guard 面板若继续工作需要重新通过状态接口 re-arm（测试中在 close 后显式调用过该接口）；消费者插件崩溃/卸载时租约不会自动释放，需要重新加载消费者并显式 close/重新建立，这项监督/订阅能力留给 P5。查询/订阅、路径级消费者上限、审批身份传递、把消费者上限映射为工具隐藏，以及远程认证属于后续阶段（尤其 P5 Team 消费者）的协议扩展；当前 `sessionGuard` 服务版本与接口是后续扩展的基线。P5 已落地 minor 1 的 `reserve/status/list/release/renew`、TTL、subject 和被拒绝的 limits/consumer approval，详见 [P5 Team 消费者](../p5/team-consumer.md)；仍不包含工具隐藏与消费者审批。
 
 ## 4. 运行与验收
 

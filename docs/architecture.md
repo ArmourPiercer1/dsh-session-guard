@@ -46,7 +46,7 @@ Team 决定给谁分配技能与 MCP 服务，Guard 约束实际可用能力。L
 
 会话绑定由宿主实例、会话、代次和调用方共同限定。工作区由宿主确认，不能信任调用参数中的路径。Guard 持有唯一执行接入、审批版本和授权消费记录。Team 仅保存稳定关联及展示所需状态。插件重载后重新协商，不复用旧句柄。服务退出必须先关闭执行再释放绑定，避免原生工具在卸载间隙自动露出。若公开接口不能证明该性质，应阻断强化模式交付。
 
-**P2 固定实现的边界（2026-12-30）。** 当前 `sessionGuard` 协议为 major 1，提供 `capabilities/establish/update/revoke/close`；`update` 只改变工具天花板并按预期修订冲突检查，`revoke` 拒绝该租约的工具调用，`close` 关闭租约并阻断后续调用直到新 `establish`。真实消费者以工具天花板验证建立、权限变更、撤权与关闭。审批只在模型工具管道上生效：`pre-execute` 用审批快照评估 ask 并调用宿主人类审批，`tools/guard` 拒绝未获本次 grant 的 ask；执行体使用 ask→allow 的会话体快照。同进程受信插件直接调用工具定义 `execute` 绕过宿主管道不在第一版契约内；完整执行层 grant、查询/订阅与远程认证留待 P5/P6 硬化。调用超时、取消、回答者 `unavailable` 和 Guard 关闭路径按失败封闭处理。
+**P2 固定实现的边界（2026-12-30）。** P2 的 `sessionGuard` 协议为 major 1，提供 `capabilities/establish/update/revoke/close`；P5 已在 [P5 Team 消费者](p5/team-consumer.md) 增加 minor 1 的 `reserve/status/list/release/renew` 和 TTL/不透明 subject，P2 调用保持兼容。P2 描述如下：`update` 只改变工具天花板并按预期修订冲突检查，`revoke` 拒绝该租约的工具调用，`close` 关闭租约并阻断后续调用直到新 `establish`。真实消费者以工具天花板验证建立、权限变更、撤权与关闭。审批只在模型工具管道上生效：`pre-execute` 用审批快照评估 ask 并调用宿主人类审批，`tools/guard` 拒绝未获本次 grant 的 ask；执行体使用 ask→allow 的会话体快照。同进程受信插件直接调用工具定义 `execute` 绕过宿主管道不在第一版契约内；完整执行层 grant、查询/订阅与远程认证留待 P5/P6 硬化。调用超时、取消、回答者 `unavailable` 和 Guard 关闭路径按失败封闭处理。
 
 ## 权限与执行
 

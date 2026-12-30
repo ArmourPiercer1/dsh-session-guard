@@ -529,7 +529,7 @@ export function guardClient(load: (id: string) => unknown): {
   type ActivePreview = { id: string; outcome: 'preview'; challenge: string; digest?: string | undefined; previous?: string | undefined; preview?: string | undefined; expires?: number | undefined; action: 'enable' | 'reload' }
   type PreviewReply = ActivePreview | { id: string; outcome: 'trusted' | 'unavailable'; reason?: string }
   type CommitOutcome = 'enabled' | 'reloaded' | 'cancelled' | 'changed' | 'expired' | 'invalid'
-  type PolicyReply = { id: string; exists: boolean; content?: string | undefined; digest?: string | undefined }
+  type PolicyReply = { id: string; exists: boolean; content?: string | undefined; digest?: string | undefined; affectedSessions: readonly string[] }
   type CandidateReply = { id: string; outcome: 'candidate'; challenge: string; preview: string; previewDigest: string; configDigest: string; revision: number; expires: number }
   type EditorCandidate = CandidateReply & { content: string; baseline: string }
   type SaveOutcome = 'saved' | 'stale' | 'invalid' | 'unavailable'
@@ -578,9 +578,12 @@ export function guardClient(load: (id: string) => unknown): {
   }
   function parsePolicy(value: unknown, id: string): PolicyReply | null {
     if (!isRecord(value) || value.id !== id || value.outcome !== 'policy') return null
-    if (value.exists === false) return { id, exists: false }
+    const rawAffected = value.affectedSessions
+    if (!Array.isArray(rawAffected) || !rawAffected.every(item => typeof item === 'string' && item.length > 0)) return null
+    const affectedSessions = [...rawAffected] as string[]
+    if (value.exists === false) return { id, exists: false, affectedSessions }
     if (value.exists !== true || typeof value.content !== 'string' || typeof value.digest !== 'string' || value.digest.length === 0) return null
-    return { id, exists: true, content: value.content, digest: value.digest }
+    return { id, exists: true, content: value.content, digest: value.digest, affectedSessions }
   }
   function parseCandidate(value: unknown, id: string): CandidateReply | null {
     if (!isRecord(value) || value.id !== id || value.outcome !== 'candidate') return null
@@ -670,7 +673,7 @@ export function guardClient(load: (id: string) => unknown): {
       setupHow: '可在上方点击「编辑权限策略」在面板中创建或修改，也可在受限会话之外使用外部编辑器修正。本页会自动刷新。',
       templateNote: '下例仅允许读取 src 目录。', templateLabel: '最小权限模板',
       edit: '编辑权限策略', editTitle: '编辑权限策略', createPolicy: '创建初始策略', editHelp: '修改后先预览生效权限；保存需明确确认，保存后仍需重新信任。', previewChanges: '预览更改', previewingEditor: '正在预览…', savePolicy: '保存策略', savingPolicy: '正在保存…', cancelEdit: '取消编辑', changes: '更改',
-      policySaved: '策略已保存，请重新查看并确认权限。', policyStale: '策略文件已变化，请重新加载。', policySaveInvalid: '保存确认已失效，请重新预览。', policyLoadError: '无法读取策略文件。', policyCandidateError: '无法预览候选策略。', policyInvalid: '候选策略无效', policyUnavailable: '当前无法读取或写入策略。', policySaveError: '保存失败，请重试。',
+      policySaved: '策略已保存，请重新查看并确认权限。', policyStale: '策略文件已变化，请重新加载。', policySaveInvalid: '保存确认已失效，请重新预览。', policyLoadError: '无法读取策略文件。', policyCandidateError: '无法预览候选策略。', policyInvalid: '候选策略无效', policyUnavailable: '当前无法读取或写入策略。', policySaveError: '保存失败，请重试。', workspaceScope: '保存会写入工作区策略，并影响本工作区的 Guard 会话（当前为共享工作区信任；仅本会话作用域尚未实现）：', gestureError: '浏览器未确认用户手势，请直接点击按钮重试。',
     } : {
       title: 'Session permissions', review: 'Review permissions', change: 'Change permissions', reviewing: 'Reviewing…', confirming: 'Confirming…', confirm: 'Confirm enable', reload: 'Reload changes', cancel: 'Cancel',
       frame: 'Permission confirmation result', preview: 'Permission change preview', paused: 'Paused', trusted: 'Trusted', needs: 'Needs review', changed: 'Changed', digest: 'SHA-256 ', previous: 'Previous SHA-256 ',
@@ -680,17 +683,20 @@ export function guardClient(load: (id: string) => unknown): {
       setupHow: 'Use "Edit policy" above to create or edit the policy from this panel, or edit it outside this restricted session. This page checks for changes automatically.',
       templateNote: 'This example allows reads under src only.', templateLabel: 'Minimal policy template',
       edit: 'Edit policy', editTitle: 'Edit policy', createPolicy: 'Create initial policy', editHelp: 'Preview the effective permissions before saving; saving is explicitly confirmed and still requires a fresh trust confirmation afterwards.', previewChanges: 'Preview changes', previewingEditor: 'Previewing…', savePolicy: 'Save policy', savingPolicy: 'Saving…', cancelEdit: 'Cancel editing', changes: 'Changes',
-      policySaved: 'Policy saved. Review and confirm permissions again.', policyStale: 'The policy file changed. Reload and review again.', policySaveInvalid: 'The save confirmation expired or is invalid. Preview again.', policyLoadError: 'Could not read the policy file.', policyCandidateError: 'Could not preview the candidate policy.', policyInvalid: 'Invalid candidate policy', policyUnavailable: 'The policy cannot be read or written right now.', policySaveError: 'Save failed. Try again.',
+      policySaved: 'Policy saved. Review and confirm permissions again.', policyStale: 'The policy file changed. Reload and review again.', policySaveInvalid: 'The save confirmation expired or is invalid. Preview again.', policyLoadError: 'Could not read the policy file.', policyCandidateError: 'Could not preview the candidate policy.', policyInvalid: 'Invalid candidate policy', policyUnavailable: 'The policy cannot be read or written right now.', policySaveError: 'Save failed. Try again.', workspaceScope: 'Saving writes the workspace policy and affects Guard sessions in this workspace (shared workspace trust; per-session scope is not implemented):', gestureError: 'The browser did not confirm a user gesture. Click the button directly and try again.',
     }
     const [status, setStatus] = useState<StatusReply | null>(null), [preview, setPreview] = useState<ActivePreview | null>(null), [details, setDetails] = useState<DetailsReply | null>(null), [detailsError, setDetailsError] = useState(false)
     const [notice, setNotice] = useState<string | null>(null), [reviewing, setReviewing] = useState(false), [submitting, setSubmitting] = useState(false)
-    const [editor, setEditor] = useState<{ content: string; baseline: string; exists: boolean; expectedDigest: string } | null>(null)
+    const [editor, setEditor] = useState<{ content: string; baseline: string; exists: boolean; expectedDigest: string; affectedSessions: readonly string[] } | null>(null)
     const [candidate, setCandidate] = useState<EditorCandidate | null>(null)
     const [editorBusy, setEditorBusy] = useState(false), [editorError, setEditorError] = useState<string | null>(null), [saving, setSaving] = useState(false)
     const [frameName] = useState<string>(() => 'dsh-guard-result-' + (++sequence))
     const frameRef = useRef<HTMLIFrameElement | null>(null), pending = useRef<{ kind: 'commit' | 'save'; id: string; frame: HTMLIFrameElement } | null>(null)
+    const frameTimer = useRef<ReturnType<typeof setTimeout> | null>(null), sessionRef = useRef<string>(id)
+    sessionRef.current = id
     const previewAbort = useRef<AbortController | null>(null), lastState = useRef<StatusState | null>(null)
     const clearPreview = (): void => { previewAbort.current?.abort(); previewAbort.current = null; setPreview(null); setReviewing(false) }
+    const clearFrameTimer = (): void => { if (frameTimer.current !== null) { clearTimeout(frameTimer.current); frameTimer.current = null } }
     const stateText: Record<StatusState, string> = { hidden: '', paused: t.paused, trusted: t.trusted, 'needs-review': t.needs, changed: t.changed }
     const commitText: Record<CommitOutcome, string> = { enabled: t.enabled, reloaded: t.reloaded, cancelled: t.cancelled, changed: t.cChanged, expired: t.expired, invalid: t.invalid }
     useEffect(() => {
@@ -709,7 +715,7 @@ export function guardClient(load: (id: string) => unknown): {
         timer = setTimeout(poll, 1500)
       }
       void poll()
-      return () => { alive = false; controller.abort(); if (timer !== undefined) clearTimeout(timer); previewAbort.current?.abort(); previewAbort.current = null; pending.current = null }
+      return () => { alive = false; controller.abort(); if (timer !== undefined) clearTimeout(timer); previewAbort.current?.abort(); previewAbort.current = null; pending.current = null; clearFrameTimer() }
     }, [id])
     useEffect(() => {
       if (!id || status?.id !== id || status.state !== 'trusted') { setDetails(null); setDetailsError(false); return }
@@ -747,24 +753,28 @@ export function guardClient(load: (id: string) => unknown): {
     function submit(event: unknown, action: 'enable' | 'reload' | 'cancel'): void {
       const native = isRecord(event) && isRecord(event.nativeEvent) ? event.nativeEvent : undefined
       const userActivation = (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation
-      if (!isRecord(event) || (event.isTrusted !== true && native?.isTrusted !== true) || window.top !== window || userActivation?.isActive !== true) return
+      if (!isRecord(event) || (event.isTrusted !== true && native?.isTrusted !== true) || window.top !== window) return
+      if (userActivation?.isActive !== true) { setNotice(t.gestureError); return }
       if (!preview || preview.id !== id || submitting || (action !== 'cancel' && action !== preview.action)) return
       const frame = frameRef.current; if (!frame || !document.body) return
       pending.current = { kind: 'commit', id, frame }; setSubmitting(true); setNotice(null); setPreview(null)
+      clearFrameTimer()
+      frameTimer.current = setTimeout(() => { const ticket = pending.current; if (ticket === null || ticket.id !== id) return; pending.current = null; setSubmitting(false); setNotice(t.commitError) }, 15_000)
       const form = document.createElement('form'); form.method = 'POST'; form.target = frameName; form.action = '/dsh-session-guard/commit'
       const fields: [string, string][] = [['id', id], ['challenge', preview.challenge], ['action', action]]
       for (const [name, value] of fields) { const input = document.createElement('input'); input.type = 'hidden'; input.name = name; input.value = value; form.append(input) }
-      try { document.body.append(form); form.submit() } catch { pending.current = null; setSubmitting(false); setNotice(t.commitError) } finally { form.remove() }
+      try { document.body.append(form); form.submit() } catch { pending.current = null; clearFrameTimer(); setSubmitting(false); setNotice(t.commitError) } finally { form.remove() }
     }
     async function openEditor(): Promise<void> {
       if (!id || editorBusy || saving || submitting || reviewing) return
       clearPreview(); setNotice(null); setEditorError(null); setCandidate(null); setEditorBusy(true)
       try {
         const value = await request('/dsh-session-guard/policy', [['id', id]], new AbortController().signal)
+        if (sessionRef.current !== id) return
         const reply = parsePolicy(value, id)
         if (reply) {
           const baseline = reply.exists ? reply.content ?? '' : ''
-          setEditor({ content: reply.exists ? baseline : POLICY_TEMPLATE, baseline, exists: reply.exists, expectedDigest: reply.exists ? reply.digest ?? '' : '' })
+          setEditor({ content: reply.exists ? baseline : POLICY_TEMPLATE, baseline, exists: reply.exists, expectedDigest: reply.exists ? reply.digest ?? '' : '', affectedSessions: reply.affectedSessions })
         } else if (isRecord(value) && typeof value.reason === 'string') setEditorError(t.policyUnavailable + ' ' + value.reason)
         else setEditorError(t.policyLoadError)
       } catch { setEditorError(t.policyLoadError) }
@@ -778,6 +788,7 @@ export function guardClient(load: (id: string) => unknown): {
         const value = await request('/dsh-session-guard/policy-candidate', [
           ['id', id], ['content', snapshot.content], ['expectedDigest', snapshot.expectedDigest],
         ], new AbortController().signal)
+        if (sessionRef.current !== id) return
         const reply = parseCandidate(value, id)
         if (reply) { setCandidate({ ...reply, content: snapshot.content, baseline: snapshot.baseline }); return }
         if (isRecord(value)) {
@@ -792,27 +803,30 @@ export function guardClient(load: (id: string) => unknown): {
     function saveDraft(event: unknown): void {
       const native = isRecord(event) && isRecord(event.nativeEvent) ? event.nativeEvent : undefined
       const userActivation = (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation
-      if (!isRecord(event) || (event.isTrusted !== true && native?.isTrusted !== true) || window.top !== window || userActivation?.isActive !== true) return
+      if (!isRecord(event) || (event.isTrusted !== true && native?.isTrusted !== true) || window.top !== window) return
+      if (userActivation?.isActive !== true) { setEditorError(t.gestureError); return }
       if (!id || !editor || !candidate || candidate.id !== id || candidate.content !== editor.content || saving || submitting) return
       const frame = frameRef.current; if (!frame || !document.body) return
       pending.current = { kind: 'save', id, frame }; setSaving(true); setNotice(t.savingPolicy); setEditorError(null); setCandidate(null)
+      clearFrameTimer()
+      frameTimer.current = setTimeout(() => { const ticket = pending.current; if (ticket === null || ticket.id !== id) return; pending.current = null; setSaving(false); setEditorError(t.policySaveError) }, 15_000)
       const form = document.createElement('form'); form.method = 'POST'; form.target = frameName; form.action = '/dsh-session-guard/policy-save'
       for (const [name, value] of [['id', id], ['challenge', candidate.challenge]] as [string, string][]) {
         const input = document.createElement('input'); input.type = 'hidden'; input.name = name; input.value = value; form.append(input)
       }
-      try { document.body.append(form); form.submit() } catch { pending.current = null; setSaving(false); setEditorError(t.policySaveError) } finally { form.remove() }
+      try { document.body.append(form); form.submit() } catch { pending.current = null; clearFrameTimer(); setSaving(false); setEditorError(t.policySaveError) } finally { form.remove() }
     }
     function onFrameLoad(): void {
       const ticket = pending.current; if (!ticket || ticket.id !== id) return
-      pending.current = null
+      pending.current = null; clearFrameTimer()
       const text = (ticket.frame.contentDocument?.body?.textContent ?? '').trim()
       if (ticket.kind === 'save') {
         let parsed: SaveReply | null = null
         try { if (text) parsed = parseSave(JSON.parse(text)) } catch {}
         setSaving(false)
         if (!parsed) { setCandidate(null); setEditorError(t.policySaveError); return }
-        if (parsed.outcome === 'saved') { setEditor(null); setCandidate(null); setEditorError(null); setNotice(t.policySaved) }
-        else if (parsed.outcome === 'stale') { setEditor(null); setCandidate(null); setEditorError(null); setNotice(t.policyStale) }
+        if (parsed.outcome === 'saved') { setEditor(null); setCandidate(null); setEditorError(null); setDetails(null); setDetailsError(false); setNotice(t.policySaved) }
+        else if (parsed.outcome === 'stale') { setEditor(null); setCandidate(null); setEditorError(null); setDetails(null); setDetailsError(false); setNotice(t.policyStale) }
         else if (parsed.outcome === 'invalid') { setCandidate(null); setNotice(t.policySaveInvalid) }
         else { setCandidate(null); setNotice(t.policyUnavailable + (parsed.reason ? ' ' + parsed.reason : '')) }
         return
@@ -853,6 +867,8 @@ export function guardClient(load: (id: string) => unknown): {
       visible && editor ? h('div', { style: css.panel },
         h('div', { style: css.title }, editor.exists ? t.editTitle : t.createPolicy),
         h('div', { style: css.muted }, t.editHelp),
+        h('div', { style: css.muted }, t.workspaceScope),
+        h('div', { style: css.mono }, editor.affectedSessions.join(', ')),
         h('textarea', { style: css.editor, value: editor.content, readOnly: editorBusy || saving || submitting, spellCheck: false, 'aria-label': t.editTitle, rows: 14,
           onChange: (event: { target?: { value?: string } }) => {
             const content = event.target?.value ?? ''

@@ -33,31 +33,35 @@ F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误�
 - `validatePolicy` 经 `ensure()` 可能创建/回收 activation 条目，不是零副作用；`readConfigCandidate` 纯解析。`previewDigest` 包含虚拟 sourceId，不用作写入 CAS；保存使用内容 `configDigest`/真实文件 digest。`createGuardTrust` 的 `fresh()` 拒绝 `sourceId: pending:*`。
 - bwrap 不可用映射为 `unavailable`，不误报为策略无效。
 - 产品面板编辑 UI（仍在既有 `conversation.input.dock` 内，非右栏）：
-  - 受信/暂停/待确认等可见状态提供「编辑权限策略」；读取 `/policy` 后显示 textarea，文件缺失时载入最小权限模板并支持从面板创建初始策略；
+  - 受信/暂停/待确认等可见状态提供「编辑权限策略」；读取 `/policy` 后显示 textarea，文件缺失时载入最小权限模板并支持从面板创建初始策略；`/policy` 同时返回同 workspace 的 Guard 会话列表，编辑器显示共享工作区信任范围警告与受影响会话 ID；
   - 「预览更改」调用 `/policy-candidate`，在编辑器内展示候选生效权限和逐行 raw YAML diff；任何编辑会清除旧 challenge；
   - 「保存策略」在受信点击 handler 内直接把 challenge 提交到隐藏 iframe（navigation/用户手势），不做异步后再 submit；普通 fetch 保存会被拒；保存成功后界面回到待确认，不自动信任，用户需再次 Review/Reload 并确认；
   - 保存失败（stale/invalid/unavailable）显示提示，stale 关闭编辑器，用户必须重新加载/预览；
-  - 取消编辑不保存；页面 error / busy 状态与 aria-busy 更新。
-- 测试：`tests/p1/guard/config.test.ts` 覆盖候选规则变化、缺失文件、候选不得进入 trust、policy 读写/冲突/初始创建；`tests/p1/ordinary.mjs` 覆盖 policy read、候选有效/无效/不同规则/不写盘/未绑定/过期版本、CAS save 冲突、成功写入、一次性 token 重放、普通 fetch 保存被 403、隐藏 iframe/用户手势保存、source symlink 拒绝、产品编辑器预览/差异/save/重信任和缺失文件从面板创建初始策略。P1 ordinary 当前 **45 项**通过。同 root 第二个会话的自动撤权真实宿主回归尚未补。
+  - 取消编辑不保存；页面 error / busy 状态与 aria-busy 更新；缺少 userActivation 时给出提示而不是静默失败；隐藏 iframe 导航有 15s 超时复位；保存 saved/stale 清空旧 details；异步 policy/candidate 读回带 sessionRef 防跨会话串写。
+- 测试：`tests/p1/guard/config.test.ts` 覆盖候选规则变化、缺失文件、候选不得进入 trust、policy 读写/冲突/初始创建；`tests/p1/ordinary.mjs` 覆盖 policy read、候选有效/无效/不同规则/不写盘/未绑定/过期版本、CAS save 冲突、成功写入、一次性 token 重放、普通 fetch 保存被 403、隐藏 iframe/用户手势保存、source symlink 拒绝、产品编辑器预览/逐行 diff/save/重信任、共享工作区范围警告和缺失文件从面板创建初始策略（含模板全文和 0700/0600 权限）。P1 ordinary 当前 **47 项**通过。同 root 第二个会话的自动撤权真实宿主回归尚未补。
 - 独立审查 `.artifacts/research/review-p4b.md`（候选基础）残余 Blocker 0；新增 save 的审查 `.artifacts/research/review-p4b-save.md` 结论残余 Blocker 0但列出 NH1/NH2/NH3：
   - NH1 已修：save 改为 navigation/隐藏 iframe 手势，P1 加普通 fetch 403 和 iframe 成功保存断言；
   - NH2 代码已修：save 成功后调用端内 workspace invalidation，并清理同 root 其他会话的 route pending/records、取消旧 trust pending；真实双会话/长运行 PTY 回归仍待补；
   - NH3 未解决：trust store 仍按 `(user, root, preset)` 全局，工作区保存/确认后的新会话会继承新配置；当前实现和文档不得宣称已满足“其他会话未经确认不自动扩权”，也不实现本会话作用域。
   - 其他审查项：CAS 写路径仍为同步 CAS+rename，无跨进程锁/目录 fd 相对写，属于后续硬化；save 写失败/写后读回失败仍 cancel 并报告 unavailable；token ticket 的 digest 未使用；无目录 fsync；这些留待 UI 前/后继续处理。NH2 复审补充的测试（同 root 双会话、长运行 PTY/旧 pending、不同 workspace、fake-host spy）尚未补；跨进程/另一 DSH 实例不覆盖。`makeKey` 也拒绝 pending sourceId。
 
+### P4b 编辑器 UI 独立审查
+
+`.artifacts/research/review-p4b-ui.md`：残余 Blocker 0，无自动信任、静默扩权、模型可达写策略、XSS/注入或凭据泄露；编辑器/旧按钮不残留。H1（共享工作区信任与产品承诺）仍是已知 NH3，本次加入共享工作区范围警告和受影响 Guard 会话列表作为缓解，未实现本会话作用域；H2 文档一致性已随本节和“尚未完成”清单修正；M1（手势特性提示）、M2（iframe timeout）、M3（保存后清 details）、M5（sessionRef 防串会话）已修；M4/M6/M7 部分保留；跨会话/PTY 回归仍缺。
+
 ## 审查指出的 P4 High 设计前置项（尚未实现）
 
 1. 信任作用域：当前 `(user, root, preset)` 全局行使同工作区新会话可自动继承确认。P4 需要明确“仅本会话”与“保存到工作区”的信任/生效边界，避免其他会话未经确认扩权；最小方案是 per-activation 内存会话记录 + workspace 持久行 + 显式 scope，如需持久会话/审计则升级 trust schema 与迁移。
-2. 候选预检/写入：P4b 已有候选预检、内容 CAS、一次性 token、source 形状检查和符号链接安全写；仍需由独立审查验证新增 save API，并补 UI/差异/明确确认后写入与初始创建的真实 Firefox 流程。previewDigest 绑定 sourceId，写入后必变，不能拿旧 challenge 做“写入即确认”。
+2. 候选预检/写入：P4b 已有候选预检、内容 CAS、一次性 token、source 形状检查、符号链接安全写，以及产品 UI 的预览/逐行 diff/明确保存/初始创建/重信任真实 Firefox 流程；仍需最终独立审查与 cross-process/TOCTOU 硬化。previewDigest 绑定 sourceId，写入后必变，不能拿旧 challenge 做“写入即确认”。
 3. ask→Officer 接线：P2 的 ApprovalBroker 仍是 createReader 局部对象，宿主 approval 通道不携带稳定 ask 元数据；需要 AskCenter/adapter 接线和稳定 envelope（askId/parent/workspace/policyRevision/trustRevision/actor），并在用户预配置后才允许 Officer 的 allow-once。人类审批仍保留宿主的 Approval 卡片。
 
 ## 尚未完成
 
 - 右侧栏 `sidebarRightTabs` 入口和权限面板（当前面板仍是 `conversation.input.dock` 中的既有 Guard 组件）。
-- 权限编辑/初始 `.dsh-guard/policy.yaml` 创建；权限差异展示、明确的保存 UI/确认、保存后 trust 复查；工作区级保存对受影响会话的提示，以及避免其他会话未经确认扩权。
-- 会话级 vs 工作区级的持久修改区分、保存的预期 revision/版本冲突、失败重确认与重启后的行为。
+- 信任作用域：仅本会话与保存到工作区的区分；当前仅有共享工作区范围警告/受影响会话列表，同 root 其他/新会话仍可能继承已确认工作区策略；需要 scope 决策和测试。
+- 工作区级保存重启后的行为、同 root 第二个会话/长运行 PTY 自动撤权真实回归。
 - P2 ask 到 Officer 的用户路由、进度、证据/不确定性展示、真实接管按钮；`guardOfficer` 服务已由 P3 合入但尚未接入普通会话审批。
-- 新增 policy read/save/CAS 的独立审查；当前未完成 P4。
+- 新增编辑 UI/范围警告/手势超时修复的复审；当前未完成 P4。
 - 完整 P4 真实 Firefox 回归与独立审查/CI；当前只做 P3 合入与 P4 首增量的开口，不能视为 P4 完成。信任作用域/本会话保存和 ask→Officer 未实现，不能宣称满足产品完整承诺。
 
 ## 既有事实与接口

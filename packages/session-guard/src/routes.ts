@@ -88,6 +88,25 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort):
     if (attempt(() => host.agentPresets.composedPreset(agent.ctx), undefined) !== activation.id) return undefined
     return { agent, root }
   }
+  const affectedSessions = (root: string): readonly string[] => {
+    const found: string[] = []
+    const roots = attempt<unknown>(() => host.workspaceRegistry?.list(), undefined)
+    if (!Array.isArray(roots)) return found
+    for (const raw of roots as readonly unknown[]) {
+      if (typeof raw !== 'object' || raw === null) continue
+      const entry = raw as GuardRouteWorkspace, path = entry.path, ids = entry.sessionIds
+      if (path !== root || !Array.isArray(ids)) continue
+      for (const rawId of ids) {
+        if (typeof rawId !== 'string' || rawId.length === 0) continue
+        const agent = attempt(() => host.agents.get(rawId), undefined)
+        if (!agent || agent.session.id !== rawId) continue
+        if (attempt(() => host.agentPresets.presetForSession(agent.session), undefined) !== activation.id) continue
+        if (attempt(() => host.agentPresets.composedPreset(agent.ctx), undefined) !== activation.id) continue
+        found.push(rawId)
+      }
+    }
+    return found
+  }
   const put = <T>(map: Map<string, T>, id: string, value: T): void => {
     map.delete(id); map.set(id, value)
     while (map.size > limit) { const oldest = map.keys().next().value; if (oldest === undefined) break; map.delete(oldest) }
@@ -263,7 +282,7 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort):
         if (!live) { forget(id); return send(res, 403, { id, outcome: 'unavailable' }) }
         try {
           const document = readPolicyDocument(live.root)
-          return send(res, 200, { id, outcome: 'policy', exists: document.exists,
+          return send(res, 200, { id, outcome: 'policy', exists: document.exists, workspace: live.root, affectedSessions: affectedSessions(live.root),
             ...(document.exists ? { content: document.content, digest: document.digest } : {}) })
         } catch (error) { return send(res, 200, { id, outcome: 'unavailable', reason: message(error) }) }
       })

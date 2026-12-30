@@ -53,3 +53,6 @@ env -i PATH="$PATH" HOME="$run/extreme-home" DSH_HOME="$run/extreme-dsh-home" DS
 mkdir -p "$run/isolation-home" "$run/isolation-dsh-home"
 env -i PATH="$PATH" HOME="$run/isolation-home" DSH_HOME="$run/isolation-dsh-home" DSH_PACKAGE_ROOT="$host" \
   DSH_TELEMETRY_DISABLED=1 TZ=UTC LANG=C.UTF-8 node "$repo/tests/p6/isolation.mjs"
+mkdir -p "$run/reconnect-home" "$run/reconnect-dsh-home"
+env -i PATH="$PATH" HOME="$run/reconnect-home" DSH_HOME="$run/reconnect-dsh-home" DSH_PACKAGE_ROOT="$host" \
+  DSH_TELEMETRY_DISABLED=1 TZ=UTC LANG=C.UTF-8 node "$repo/tests/p6/reconnect.mjs"

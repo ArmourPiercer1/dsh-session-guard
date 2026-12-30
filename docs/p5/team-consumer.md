@@ -4,6 +4,8 @@
 
 **后续审查 · [Issue #16](https://github.com/ArmourPiercer1/dsh-session-guard/issues/16)**　[单预设与 Agent 工具注册表的对照实验](../../tests/p5/scoped-root/README.md)验证了另一种装配方式；PR #18 已将其固定为 v1.2 契约，PR #19 已实现 Guard 侧最小切片。下文的阻塞结论只适用于任意第二 provider 和通用 adopt，不再是 scoped-root 路线的阻塞。P5.2 的真实 Team 集成、P5 产品验收与 P6 发布仍待完成。
 
+**P5.2 准备：** 真实 Team 接入边界、固定工具目录/approval 选项和待用户裁决项见 [P5.2 Team 接入准备](team-integration-readiness.md)。P5.2 尚未实现。
+
 状态：**P5/P6 未完成**。本文记录 2026-12-30 的架构调研、当前已落地的 Guard 协议增量，以及受管模式仍需解决的公开契约缺口。完整只读调研见忽略目录 `.artifacts/research/p5-architecture.md`；Team 应用真实要求见 `docs/plan.md` P5。
 
 ## 已落地的第一切片：Guard sessionGuard 协议 v1.1（协议/租约生命周期）

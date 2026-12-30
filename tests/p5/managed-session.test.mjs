@@ -87,6 +87,8 @@ function register(service) {
     tools: [
       { name: 'team_status', definition: tool('team_status'), effect: 'collaboration' },
       { name: 'team_report', definition: tool('team_report'), effect: 'collaboration' },
+      { name: 'team_alpha', definition: tool('team_alpha'), effect: 'collaboration' },
+      { name: 'team_zulu', definition: tool('team_zulu'), effect: 'collaboration' },
     ],
   })
 }
@@ -387,7 +389,7 @@ test('managed generation cannot change through update and released generations c
   } finally { h.dispose() }
 })
 
-test('expired managed binding still blocks its generation and requires a higher one after set reload', async () => {
+test('expired managed binding still blocks its generation and requires a higher one', async () => {
   const h = environment({ fakeClock: true })
   try {
     const reg = await register(h.service)
@@ -516,12 +518,15 @@ test('failed collaboration update rolls back new registrations and leaves the ol
     assert.equal(bound.ok, true)
     const lease = await h.service.establish({ sessionId: SESSION, consumer: 'resource', tools: ['read'] })
     assert.equal(lease.ok, true)
-    const removeCollision = h.agent.ctx.tools.register(tool('team_report'))
+    const removeCollision = h.agent.ctx.tools.register(tool('team_zulu'))
     const failed = await h.service.updateManagedSession({
-      bindingId: bound.value.bindingId, expectedRevision: 1, allowedTools: ['team_status', 'team_report'],
+      bindingId: bound.value.bindingId, expectedRevision: 1,
+      allowedTools: ['team_status', 'team_alpha', 'team_zulu'],
     })
     assert.equal(failed.ok, false)
     assert.equal(failed.error.code, 'CONFLICT')
+    // team_alpha registered before team_zulu collided; it must be rolled back.
+    assert.equal(h.teamRegistrations.has('team_alpha'), false)
     const intact = await h.service.statusManagedSession({ bindingId: bound.value.bindingId })
     assert.equal(intact.ok, true)
     assert.equal(intact.value.revision, 1)
@@ -529,9 +534,11 @@ test('failed collaboration update rolls back new registrations and leaves the ol
     assert.deepEqual(h.state.root.getAll(h.agent).map(entry => entry.name).sort(), ['read', 'team_status'])
     removeCollision()
     const retried = await h.service.updateManagedSession({
-      bindingId: bound.value.bindingId, expectedRevision: 1, allowedTools: ['team_status', 'team_report'],
+      bindingId: bound.value.bindingId, expectedRevision: 1,
+      allowedTools: ['team_status', 'team_alpha', 'team_zulu'],
     })
     assert.equal(retried.ok, true)
-    assert.deepEqual(h.state.root.getAll(h.agent).map(entry => entry.name).sort(), ['read', 'team_report', 'team_status'])
+    assert.deepEqual(h.state.root.getAll(h.agent).map(entry => entry.name).sort(),
+      ['read', 'team_alpha', 'team_status', 'team_zulu'])
   } finally { h.dispose() }
 })

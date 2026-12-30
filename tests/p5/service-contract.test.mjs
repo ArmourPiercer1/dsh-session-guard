@@ -180,13 +180,13 @@ test('unsupported limits/consumer approval and invalid subject/TTL fail closed',
 })
 
 test('a lapsed TTL denies calls, cannot renew, and requires release before re-establishing', async () => {
-  const h = harness()
-  const { service, dispose } = createGuardSessionService(h.host, h.activation)
+  const h = harness({ fakeClock: true })
+  const { service, dispose } = createGuardSessionService(h.host, h.activation, h.serviceOptions)
   try {
     const lease = await service.establish({ sessionId: h.sessionId, consumer: 'ttl', tools: ['read'], leaseTtlMs: 1_000 })
     assert.equal(lease.ok, true)
     assert.ok(lease.value.expiresAt > 0)
-    await new Promise(resolve => setTimeout(resolve, 1_100))
+    h.state.now = 1_100
     const expired = await service.status({ leaseId: lease.value.leaseId })
     assert.equal(expired.ok, true)
     assert.equal(expired.value.state, 'expired')
@@ -207,13 +207,12 @@ test('a lapsed TTL denies calls, cannot renew, and requires release before re-es
 })
 
 test('a lapsed lease is classified synchronously even when the timer has not run (H1)', async () => {
-  const h = harness()
-  const { service, dispose } = createGuardSessionService(h.host, h.activation)
+  const h = harness({ fakeClock: true })
+  const { service, dispose } = createGuardSessionService(h.host, h.activation, h.serviceOptions)
   try {
     const lease = await service.establish({ sessionId: h.sessionId, consumer: 'lazy', tools: ['read'], leaseTtlMs: 1_000 })
     assert.equal(lease.ok, true)
-    const until = Date.now() + 1_100
-    while (Date.now() < until) { /* block the event loop past expiresAt */ }
+    h.state.now = 1_100
     assert.equal(h.getCeiling()({ agent: { session: { id: h.sessionId } }, name: 'read' }), 'session guard lease expired')
     const renew = await service.renew({ leaseId: lease.value.leaseId })
     assert.equal(renew.ok, false)

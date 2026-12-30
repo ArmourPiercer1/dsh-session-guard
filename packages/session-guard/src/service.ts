@@ -483,7 +483,7 @@ export function createGuardSessionService(host: Host, activation: GuardHostActiv
       const leaseId = bySession.get(sessionId)
       if (leaseId === undefined) return undefined
       const found = leases.get(leaseId)
-      if (found === undefined) return undefined
+      if (found === undefined || found.managedBindingId !== binding.bindingId) return undefined
       const lease = syncExpiry(found)
       if (lease.state !== 'active') return undefined
       const ceiling = new Set<string>((() => {

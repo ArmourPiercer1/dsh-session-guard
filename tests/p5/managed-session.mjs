@@ -240,6 +240,35 @@ try {
   assert.equal((await ctx.sessionGuard.close({ leaseId: ordinaryLease.value.leaseId })).ok, true)
   console.log('PASS ordinary and managed Guard presets coexist without cross-visibility')
 
+  let ttlBinding
+  const ttlAgent = await ctx.agents.create({
+    sessionId: randomUUID(),
+    agentOptions: { provider: 'poc', model: 'none' },
+    meta: { cwd: world.workspace, agentPreset: preset },
+    async setup(scope, agent) {
+      const result = await team.bind(agent, {
+        generation: 1, allowedTools: ['team_status'], teamId: 'team-test', memberId: 'member-test', role: 'member',
+        instanceId: 'instance-test', ttlMs: 1_000,
+      })
+      assert.equal(result.ok, true, JSON.stringify(result))
+      ttlBinding = result.value
+    },
+  })
+  await root.attachSession(ttlAgent.agent.session.id)
+  assert.deepEqual(toolsOf(ctx, ttlAgent.agent), ['team_status'])
+  let ttlStatus
+  const ttlDeadline = Date.now() + 5_000
+  while (Date.now() < ttlDeadline) {
+    ttlStatus = await team.status(ttlBinding.bindingId)
+    if (ttlStatus.ok && ttlStatus.value.state === 'expired') break
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.equal(ttlStatus?.ok, true, JSON.stringify(ttlStatus))
+  assert.equal(ttlStatus.value.state, 'expired')
+  assert.deepEqual(toolsOf(ctx, ttlAgent.agent), [], 'expired managed binding hides all tools')
+  assert.equal((await callTool(ctx, ttlAgent.agent, 'team_status', {})).isError, true)
+  console.log('PASS managed binding TTL expires in the real host')
+
   await plugin.dispose()
   assert.equal(ctx.sessionGuard, undefined)
   let afterGuardDispose

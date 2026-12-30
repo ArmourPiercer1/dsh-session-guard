@@ -29,7 +29,7 @@ function error(id, code, message) { send({ jsonrpc: '2.0', id, error: { code, me
 function respond(message) {
   if (message.method === undefined) return
   if (message.method === 'initialize') {
-    if (log) appendFileSync(log, JSON.stringify({ event: 'initialize', label }) + '\n')
+    if (log) appendFileSync(log, JSON.stringify({ event: 'initialize', label, pid: process.pid }) + '\n')
     result(message.id, {
       protocolVersion: message.params?.protocolVersion ?? '2025-06-18',
       capabilities: { tools: { listChanged: false } },

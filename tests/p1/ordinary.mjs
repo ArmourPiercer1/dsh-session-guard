@@ -90,6 +90,9 @@ tools:
 `)
   const patch = join(EVIDENCE, 'p1.patch.yml')
   const observerLog = join(EVIDENCE, 'observer.jsonl')
+  const answererLog = join(EVIDENCE, 'answerer.jsonl')
+  const answerModePath = join(EVIDENCE, 'answer-mode.txt')
+  writeFileSync(answerModePath, 'allow\n')
   const observerPlugin = pathToFileURL(join(process.cwd(), 'tests', 'p1', 'plugins', 'guard-observer.mjs')).href
   writePatch(patch, `- id: dsh-session-guard
   config:
@@ -119,6 +122,11 @@ tools:
       name: '${pluginUrl('mock-model.mjs')}'
       config:
         provider: guard-mock
+    - id: p2-approval-answerer
+      name: '${pathToFileURL(join(process.cwd(), 'tests', 'p2', 'plugins', 'approval-answerer.mjs')).href}'
+      config:
+        log: '${answererLog}'
+        mode: '${answerModePath}'
     - id: p1-guard-observer
       name: '${observerPlugin}'
       config:
@@ -128,7 +136,7 @@ tools:
   writeFileSync(script, JSON.stringify({
     contextWindow: 100000,
     rules: [
-      { contains: 'allowed/takeover', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'late auto takeover officer', evidence: [], uncertainties: [] }, delayMs: 5000 }] },
+      { contains: 'allowed/takeover', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'P1 auto officer recommends approval', evidence: [], uncertainties: [] } }] },
       { contains: 'Guard approval for glob', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'P1 auto officer approved', evidence: [], uncertainties: [] } }] },
       { contains: 'P1-AUTO-TAKEOVER', responses: [
         { tool: 'glob', args: { pattern: '*.txt', path: join(workspace, 'allowed', 'takeover') } },
@@ -395,33 +403,34 @@ tools:
 
   const autoOfficerCard = page.getByText('Guard approval for glob', { exact: true }).first()
   await autoOfficerCard.waitFor({ state: 'visible', timeout: 15_000 })
-  check('p1-officer-auto-card', await autoOfficerCard.isVisible() && await page.getByText('P1 auto officer approved', { exact: true }).first().isVisible(), 'automatic ask review is visible with its decision')
+  check('p1-officer-auto-card', await autoOfficerCard.isVisible() && await page.getByText(/P1 auto officer approved/).first().isVisible(), 'automatic ask review is visible with its recommendation')
   check('p1-officer-auto-receipt', await page.getByText(/Guard: allowed once|守卫：仅本次允许/i).first().isVisible()
     && await page.getByText(/Execution: completed|执行：已完成/i).first().isVisible(), 'ask card separates Officer approval, Guard grant and execution receipt')
   check('p1-officer-delegated-tools', await page.getByText(/Ask-bound tools: glob|自动交给 Officer 的类型：glob/i).first().isVisible(), 'delegated ask type is shown in the Officer panel')
   check('p1-officer-auto-envelope', await page.getByText(/Effects: execute|效果：execute/i).first().isVisible() && await page.getByText(/Policy revision: 1|策略修订：1/i).first().isVisible(), 'ask-bound review shows effects and policy revision')
+  writeFileSync(answerModePath, 'reject\n')
   await sendPrompt('P1-AUTO-TAKEOVER')
-  await page.getByRole('button', { name: /Reject|拒绝/i }).first().waitFor({ state: 'visible', timeout: 12_000 })
-  await page.getByRole('button', { name: /Reject|拒绝/i }).first().click()
   await page.getByText('P1 auto takeover done', { exact: true }).first().waitFor({ state: 'visible', timeout: 20_000 })
   const autoAfter = readJsonl(observerLog)
   const autoDenied = autoAfter.find(entry => entry.event === 'tool-result' && entry.sessionId === guardSession && entry.tool === 'glob'
     && String(entry.arguments?.path ?? '').includes('takeover') && entry.isError === true)
+  const vetoRequest = readJsonl(answererLog).find(entry => entry.event === 'request' && entry.tool === 'glob' && entry.mode === 'reject')
   await page.getByText(/Guard: denied|守卫：拒绝/i).first().waitFor({ state: 'visible', timeout: 8_000 })
-  check('p1-auto-ask-takeover-denied', autoDenied !== undefined && await page.getByText(/Guard: denied|守卫：拒绝/i).first().isVisible(), JSON.stringify(autoDenied))
-  await wait(5500)
-  check('p1-auto-ask-takeover-late-discarded', await page.getByText(/Taken over by user|用户已接管/i).first().isVisible().catch(() => false)
-    && !(await page.getByText('late auto takeover officer', { exact: false }).first().isVisible().catch(() => false)), 'auto-ask takeover denied the tool and the 5s delayed model result did not overwrite it')
+  check('p1-auto-ask-user-veto', autoDenied !== undefined && vetoRequest !== undefined && await page.getByText(/Guard: denied|守卫：拒绝/i).first().isVisible(), JSON.stringify(autoDenied))
+  const vetoCard = page.getByRole('group', { name: /Guard approval for glob/i }).filter({ hasText: 'allowed/takeover' }).first()
+  check('p1-auto-ask-officer-recommendation-overridden', await vetoCard.isVisible().catch(() => false)
+    && await vetoCard.getByText(/Officer approved|Officer 已批准/i).first().isVisible().catch(() => false)
+    && await vetoCard.getByText(/Guard: denied|守卫：拒绝/i).first().isVisible().catch(() => false), 'Officer recommendation did not authorize the tool; the human host card denied it')
   const askOfficer = page.getByRole('button', { name: /Ask Officer|交给 Officer 审查/i }).first()
   await askOfficer.waitFor({ state: 'visible', timeout: 15_000 })
-  check('p1-officer-ui-advisory', await page.getByText(/Manual Officer reviews are advisory|手工 Officer 审查仅供参考/i).first().isVisible(), 'Officer section separates manual advisory and ask-bound decisions')
+  check('p1-officer-ui-advisory', await page.getByText(/All Officer reviews are advisory|所有 Officer 审查都是建议性的/i).first().isVisible(), 'all Officer reviews are advisory and host approval remains required')
   await askOfficer.click()
   await page.getByLabel(/Review title|审查标题/i).first().fill('P1-OFFICER-APPROVE')
   await page.getByLabel(/Check items|检查项/i).first().fill('Check the allowed file')
   await page.getByLabel(/Allowed paths|允许读取的路径/i).first().fill(allowedFile)
   await page.getByRole('button', { name: /Start review|开始审查/i }).first().click()
-  await page.getByText('P1 officer approved', { exact: true }).first().waitFor({ state: 'visible', timeout: 20_000 })
-  check('p1-officer-ui-approved', await page.getByText('P1 officer approved', { exact: true }).first().isVisible(), 'Officer review completed with a structured approval')
+  await page.getByText(/P1 officer approved/).first().waitFor({ state: 'visible', timeout: 20_000 })
+  check('p1-officer-ui-approved', await page.getByText(/P1 officer approved/).first().isVisible(), 'Officer review completed with a structured recommendation')
   await page.getByRole('button', { name: /Ask Officer|交给 Officer 审查/i }).first().click()
   await page.getByLabel(/Review title|审查标题/i).first().fill('P1-OFFICER-TAKEOVER')
   await page.getByLabel(/Check items|检查项/i).first().fill('Wait for a user takeover')

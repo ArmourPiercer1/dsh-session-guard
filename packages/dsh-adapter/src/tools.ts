@@ -161,47 +161,28 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     const timer = setTimeout(() => { timedOut = true; controller.abort() }, APPROVAL_WINDOW_MS)
     const signal = exec.signal === undefined ? controller.signal : AbortSignal.any([exec.signal, controller.signal])
     let officerAttempted = false
-    let officerDecision: Awaited<ReturnType<NonNullable<Host['askOfficer']>>> | undefined
-    const reportOfficer = (outcome: 'allowed' | 'denied' | 'fallback' | 'apply-failed' | 'expired', execution?: 'executed' | 'failed'): void => {
+    const reportOfficer = (outcome: 'allowed' | 'denied' | 'fallback' | 'apply-failed' | 'expired' | 'cancelled', execution?: 'executed' | 'failed'): void => {
       if (ctx.reportOfficer === undefined) return
       try { ctx.reportOfficer({ agent: exec.agent, askId: id, sessionId: lease.context.subject.session, outcome, ...(execution === undefined ? {} : { execution }) }) } catch {}
     }
     if (ctx.askOfficer !== undefined && !timedOut) {
       officerAttempted = true
       try {
-        officerDecision = await ctx.askOfficer({
+        await ctx.askOfficer({
           agent: exec.agent, askId: id, sessionId: lease.context.subject.session, generation: lease.context.subject.generation,
           workspace: lease.context.workspace, policyRevision: lease.context.revision,
           tool: exec.name, summary: need.summary, reason: need.reason, details: need.details, effects: need.effects,
           ...(exec.callId === undefined ? {} : { callId: exec.callId }), signal,
         })
-      } catch { officerDecision = undefined }
+      } catch {}
     }
-    if (officerDecision?.decision === 'approve' && !timedOut) {
-      const atOfficer = Date.now()
-      if (atOfficer < now + APPROVAL_WINDOW_MS) {
-        const decided = approvals.decide(id, 'allow-once', atOfficer, 'officer')
-        if (decided.ok) {
-          const consumed = approvals.consume(id, atOfficer, exec.callId)
-          if (consumed.ok) {
-            clearTimeout(timer)
-            approvedCalls.add(exec)
-            approvedRequests.set(exec, id)
-            officerApproved.set(exec, id)
-            reportOfficer('allowed')
-            return next()
-          }
-        }
-      }
-      clearTimeout(timer)
-      reportOfficer('apply-failed')
-      return { kind: 'deny', reason: 'guard officer approval could not be applied' }
-    }
-    if (officerDecision?.decision === 'reject') {
-      approvals.decide(id, 'deny', Date.now(), 'officer')
+    // Officer reviews are advisory. The human host approval below is the only
+    // path that grants Guard execution, and a Guard lease revoked during the
+    // review fails closed without asking the host to approve.
+    if (officerAttempted && !validLease(exec.agent, lease)) {
       clearTimeout(timer)
       reportOfficer('denied')
-      return { kind: 'deny', reason: 'guard officer rejected approval' }
+      return { kind: 'deny', reason: 'guard session is no longer active' }
     }
     if (officerAttempted) reportOfficer(timedOut ? 'expired' : 'fallback')
     let outcome: 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable' = 'unavailable'
@@ -220,6 +201,8 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
         if (consumed.ok) {
           approvedCalls.add(exec)
           approvedRequests.set(exec, id)
+          officerApproved.set(exec, id)
+          reportOfficer('allowed')
           return next()
         }
       }
@@ -227,6 +210,11 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     if (timedOut || at >= now + APPROVAL_WINDOW_MS) approvals.sweep(at)
     else if (outcome === 'rejected' || outcome === 'unavailable') approvals.decide(id, 'deny', at, 'host')
     else if (outcome === 'cancelled') approvals.decide(id, 'cancel', at, 'host')
+    if (officerAttempted) {
+      if (outcome === 'allowed-once') reportOfficer('apply-failed')
+      else if (timedOut || at >= now + APPROVAL_WINDOW_MS) reportOfficer('expired')
+      else reportOfficer(outcome === 'cancelled' ? 'cancelled' : 'denied')
+    }
     return { kind: 'deny', reason: outcome === 'cancelled' || timedOut ? 'guard approval cancelled' : 'guard approval denied' }
   }
   function toolResult(exec: Execution, result: unknown): void {

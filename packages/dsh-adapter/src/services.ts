@@ -31,7 +31,7 @@ export type OfficerAsk = Readonly<{
   trustRevision?: number
 }>
 export type OfficerAskResult = Readonly<{ decision: 'approve' | 'reject' | 'escalate'; reason?: string }>
-export type OfficerApprovalOutcome = 'allowed' | 'denied' | 'fallback' | 'apply-failed' | 'expired'
+export type OfficerApprovalOutcome = 'allowed' | 'denied' | 'fallback' | 'apply-failed' | 'expired' | 'cancelled'
 export type OfficerAskReport = Readonly<{ agent: Agent; askId: string; sessionId: string; outcome?: OfficerApprovalOutcome; execution?: 'executed' | 'failed' }>
 export type WorkspaceRoot = Readonly<{ path:string; sessionIds:readonly string[] }>
 export type WorkspaceRegistry = Readonly<{ list():readonly WorkspaceRoot[] }>

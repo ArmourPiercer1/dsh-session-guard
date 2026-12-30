@@ -42,9 +42,10 @@ F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误�
 
 - Guard 插件配置新增顶层 `officerAsk`（profile 级静态配置，尚未做面板编辑/持久化）：按工具名映射到 `{ allowedPaths, checkItems, skills?, timeoutMs? }`。只有列出的工具的 Guard ask 才自动交给 Officer；其他 ask 仍走宿主 approval 卡片。插入逻辑见 `packages/dsh-adapter/src/tools.ts`，Guard 侧由 `packages/session-guard/src/officer-hub.ts` 的共享 hub 调用 P3 `guardOfficer.review`。
 - 自动 ask 的 envelope 含 `askId`、`tool`、`effects`、`summary`、`reason`、`details`、`workspace`、`policyRevision`、`trustRevision`（Guard 回调从 activation details 取得）、`allowedPaths`、`checkItems`、`skills`、`callId`；hub 状态含 kind/state/decision/settledBy。
-- 决定绑定：Officer approve 尝试同一 approval request 的 allow-once/consume；reject 拒绝；escalate、超时、取消、错误或已有 active Officer review 时回退宿主 approval 卡片（不绕过用户决定）。用户可在面板对运行中的自动 ask 接管为 Approve/Reject/Hand to me；接管会改变实际工具批准结果。
-- 产品面板区分「手工建议审查」与「ask-bound 审查」：后者显示工具、effects、policy/trust revision、允许路径和摘要；手工审查仍显式 advisory。
-- P1 真实宿主测试新增自动 ask：`glob` 配置为 Officer 委托，Officer 子 Agent 结构化批准后工具执行；另一次 `glob` 请求由用户接管拒绝，实际工具调用被拒，等待 5 秒后迟到模型结果未覆盖；UI 分别显示 Guard grant/approval 与 execution receipt。P1 ordinary 当前 **62 项**通过；P2 gate 31 项仍证明未委托 ask 走宿主批准卡片。P1 另有 H1 断言：模型输出 approve+reason='timeout' 时 UI 仍按权威 settledBy 显示 Approved，而不是根据 reason 错误显示 Expired。
+- 边界（H6 修订）：自动 ask 的 Officer 审查是**建议性**的，绝不直接授权。Officer 审查结束（批准/拒绝/超时/失败）后，reader 仍必须经过同一宿主 approval 卡片；只有用户在宿主通道批准才 allow-once/执行。用户可在面板对运行中的 Officer 审查接管为 Approve/Reject/Hand to me，但这只设置建议，不改变工具批准结果。若 Guard detach/撤权发生于审查期间，reader 在弹出宿主卡片前用 validLease 失败关闭并拒绝。
+- 申请卡片顶栏明确所有 Officer 审查均为建议性；自动条目显示后继 Guard grant/拒绝与 execution receipt。
+- 产品面板显示所有审查均为建议性；ask-bound 条目标记工具、effects、policy/trust revision、允许路径和摘要，并明确「仍需宿主审批卡片批准」。
+- P1 真实宿主测试新增自动 ask：`glob` 配置为 Officer 委托，Officer 子 Agent 给出批准建议后，真实 host `approval/request` 仍由 P2 approval-answerer（模拟人类通道）allow，工具才执行；随后一次 `glob` 的 Officer 建议批准但宿主通道 reject，实际工具调用被拒。P1 断言 Officer 建议被覆盖（卡片显示 Officer approved 但 Guard: denied）；UI 分别显示 Guard grant 与 execution receipt。P1 ordinary 当前 **62 项**通过；P2 gate 31 项继续用真实 UI 卡片验证宿主审批。P1 另有 H1 断言：模型输出 approve+reason='timeout' 时 UI 按权威 settledBy 显示 Officer approved，而不是按 reason 显示 Expired。
 
 - **右侧栏权限面板**：`guardClient` 注入 `sidebarRightTabs`，注册 `sidebar.right.pane.tab`/`.title` 与 guide 入口 `会话权限控制`/`Session permission control`，使用同一 Panel；原 `conversation.input.dock` 仍保留作紧凑入口以保持 P1/P2 基线，两处同时打开时各自轮询同一会话状态。P1 真实 Firefox 点击 Open right sidebar 并打开该面板。
 
@@ -74,10 +75,10 @@ F4 残余：缺少 fake-host 路由负例覆盖非 answer/无 deviceHub/错误�
 
 - H1（已修）：P3 `OfficerDecision` 增加权威 `settledBy`（officer/user/timeout/error）；hub 不再从 reason 推断，UI 不再按 reason 显示过期/用户接管/失败；H1 P1 测试验证 approve+reason='timeout' 仍显示 Approved。P3 仍需独立复审新增字段。
 - H2（部分修）：Guard 回调只对 `handles(tool)` 的已委托工具取 trustRevision；未委托 ask 不再调用 activation.details；details 异常改为返回 undefined（宿主 approval 回退），不再带旧状态启动 Officer。configured 工具仍经 details 读取 trustRevision（可能有 detach 副作用）。
-- H3（代码部分修）：Guard detach/agent-preset/agent-disposed 触发 `officerHub.cancelSession`；活跃 ask 的 Officer review 会被取消。被宿主回退/取消仍可能继续 host approval；缺真实撤权/父 dispose 测试。
-- H4（已修）：reader 通过 `reportOfficer` 回写 Guard approval（allowed/denied/fallback/apply-failed/expired）与 toolResult execution（executed/failed）；UI 将 Officer 决定、Guard grant 和 execution receipt 分开显示；P1 自动 glob 批准显示 `Guard: allowed once`/`Execution: completed`，接管拒绝显示 `Guard: denied`。需要进一步复审。
-- H5（部分缓解）：`officerAsk` 仍是静态 profile 工具级配置、不在 workspace policy/trust 预览；但 UI 明确 `Officer allowed paths`，自动委托配置必须有非空 allowedPaths/checkItems（否则配置无效、回退宿主 approval）；per-effect/command 缩小仍缺。
-- H6（部分缓解、未关闭）：自动委托必须有 trusted checkItems/allowedPaths；P3 prompt 明确请求 summary 来自请求方模型、不得当作审查标准，遇到指令冲突或证据不足应 escalate；但 LLM 仍可能被提示注入影响批准，绑定 allow-once 后仍是授权风险。自动执行保留实验性，不宣称安全自动审批。
+- H3（代码部分修）：Guard detach/agent-preset/agent-disposed 触发 `officerHub.cancelSession`；活跃 ask 的 Officer review 会被取消。reader 在 Officer 完成后、宿主卡片前重新校验 validLease，若 Guard 已撤权则直接拒绝而不弹宿主卡；真实撤权/父 dispose 负例测试仍缺。
+- H4（已修）：reader 通过 `reportOfficer` 回写宿主 Guard approval（allowed/denied/fallback/apply-failed/expired/cancelled）与 toolResult execution（executed/failed）；UI 将 Officer 建议、Guard grant 和 execution receipt 分开显示；P1 自动 glob 宿主 allow 后显示 `Guard: allowed once`/`Execution: completed`，宿主 reject 显示 `Guard: denied`。fallback 后最终宿主结果也会回写；TTL/异常测试仍缺。
+- H5（仍开放）：`officerAsk` 仍是静态 profile 工具级配置、不在 workspace policy/trust 预览；UI 明确 `Officer allowed paths`，自动委托配置必须有非空 allowedPaths/checkItems；但其读取范围仍可能覆盖 policy deny 的文件，per-effect/command 缩小仍缺。由于审批权在宿主，H5 不再等于自动授权，但仍是配置/数据最小范围缺口。
+- H6（授权风险按架构关闭、建议注入风险保留）：自动 ask 的 Officer 结论不授权，所有实际 grant 都来自宿主用户卡片；trusted checkItems/allowedPaths 与 P3 prompt 限制建议。提示注入仍可能影响模型给用户的建议，UI 明确为不可信建议；用户仍是授权决定者。
 - M2/M4/M6/M7/M9/M10 等和完整负例矩阵仍记录在报告中。当前 P4b 自动 ask 只应视为实验性/静态配置路径，不宣称安全自动审批或 P4 完成。
 
 ## 审查指出的 P4 High 设计前置项（尚未实现）

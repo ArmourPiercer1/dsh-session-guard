@@ -36,7 +36,7 @@ export type OfficerHubEntry = Readonly<{
   error?: string
   settledBy?: 'officer' | 'user' | 'system'
   ask?: OfficerAskEnvelope
-  approval?: 'allowed' | 'denied' | 'fallback' | 'apply-failed' | 'expired'
+  approval?: 'allowed' | 'denied' | 'fallback' | 'apply-failed' | 'expired' | 'cancelled'
   execution?: 'executed' | 'failed'
 }>
 export type OfficerHubState = Readonly<{ entries: readonly OfficerHubEntry[]; delegatedTools: readonly string[]; configError?: string }>
@@ -53,7 +53,7 @@ export type OfficerHub = Readonly<{
 }>
 type Job = {
   id: string; kind: 'manual' | 'ask'; title: string; parentSessionId: string; state: 'running' | 'done' | 'error' | 'cancelled'
-  startedAt: number; finishedAt?: number; decision?: OfficerDecision; error?: string; settledBy?: 'officer' | 'user' | 'system'; ask?: OfficerAskEnvelope; approval?: 'allowed' | 'denied' | 'fallback' | 'apply-failed' | 'expired'; execution?: 'executed' | 'failed'
+  startedAt: number; finishedAt?: number; decision?: OfficerDecision; error?: string; settledBy?: 'officer' | 'user' | 'system'; ask?: OfficerAskEnvelope; approval?: 'allowed' | 'denied' | 'fallback' | 'apply-failed' | 'expired' | 'cancelled'; execution?: 'executed' | 'failed'
 }
 const ASK_TIMEOUT_MS = 60_000
 const MAX_JOBS = 256

@@ -95,7 +95,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     } catch { return false }
   }
   type ApprovalNeed = Readonly<{
-    summary: string; reason: string; details: string
+    summary: string; reason: string; details: string; effects: readonly string[]
     displayReason: Readonly<{ en: string; zh: string }>
   }>
   type ApprovalRequirement =
@@ -127,7 +127,8 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
         en: `Guard requests approval for ${exec.name}. ${summary}. Policy: ${decision.reason}`,
         zh: `会话守卫请求批准 ${exec.name}：${summary}。策略：${decision.reason}`,
       })
-      return { kind: 'ask', need: Object.freeze({ summary, reason, details: JSON.stringify({ summary, policy: decision.reason }), displayReason }) }
+      const effectLabels = Object.freeze(effects.map(effect => effect.effect === 'read' || effect.effect === 'write' ? `${effect.effect}:${effect.target}` : effect.effect))
+      return { kind: 'ask', need: Object.freeze({ summary, reason, details: JSON.stringify({ summary, policy: decision.reason }), displayReason, effects: effectLabels }) }
     } catch { return { kind: 'deny', reason: `guard approval evaluation failed for ${exec.name}` } }
   }
   async function preExecute(exec: Execution, next: () => Promise<unknown>): Promise<unknown> {
@@ -158,6 +159,39 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     let timedOut = false
     const timer = setTimeout(() => { timedOut = true; controller.abort() }, APPROVAL_WINDOW_MS)
     const signal = exec.signal === undefined ? controller.signal : AbortSignal.any([exec.signal, controller.signal])
+    let officerDecision: Awaited<ReturnType<NonNullable<Host['askOfficer']>>> | undefined
+    if (ctx.askOfficer !== undefined && !timedOut) {
+      try {
+        officerDecision = await ctx.askOfficer({
+          agent: exec.agent, askId: id, sessionId: lease.context.subject.session, generation: lease.context.subject.generation,
+          workspace: lease.context.workspace, policyRevision: lease.context.revision,
+          tool: exec.name, summary: need.summary, reason: need.reason, details: need.details, effects: need.effects,
+          ...(exec.callId === undefined ? {} : { callId: exec.callId }), signal,
+        })
+      } catch { officerDecision = undefined }
+    }
+    if (officerDecision?.decision === 'approve' && !timedOut) {
+      const atOfficer = Date.now()
+      if (atOfficer < now + APPROVAL_WINDOW_MS) {
+        const decided = approvals.decide(id, 'allow-once', atOfficer, 'officer')
+        if (decided.ok) {
+          const consumed = approvals.consume(id, atOfficer, exec.callId)
+          if (consumed.ok) {
+            clearTimeout(timer)
+            approvedCalls.add(exec)
+            approvedRequests.set(exec, id)
+            return next()
+          }
+        }
+      }
+      clearTimeout(timer)
+      return { kind: 'deny', reason: 'guard officer approval could not be applied' }
+    }
+    if (officerDecision?.decision === 'reject') {
+      approvals.decide(id, 'deny', Date.now(), 'officer')
+      clearTimeout(timer)
+      return { kind: 'deny', reason: 'guard officer rejected approval' }
+    }
     let outcome: 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable' = 'unavailable'
     try {
       if (ctx.approval === undefined) outcome = 'unavailable'

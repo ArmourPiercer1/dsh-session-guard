@@ -25,6 +25,12 @@ export type SubagentHost = Readonly<{
   }>): Promise<SubagentActivation>
 }>
 export type Execution = Readonly<{agent:Agent; name:string; host?:unknown; definition?:unknown; signal?:AbortSignal; callId?:string; arguments?:unknown}>
+export type OfficerAsk = Readonly<{
+  agent: Agent; askId: string; sessionId: string; generation: number; workspace: string; policyRevision: number
+  tool: string; summary: string; reason: string; details: string; effects: readonly string[]; callId?: string; signal?: AbortSignal
+  trustRevision?: number
+}>
+export type OfficerAskResult = Readonly<{ decision: 'approve' | 'reject' | 'escalate'; reason?: string }>
 export type WorkspaceRoot = Readonly<{ path:string; sessionIds:readonly string[] }>
 export type WorkspaceRegistry = Readonly<{ list():readonly WorkspaceRoot[] }>
 export type ApprovalHost = Readonly<{
@@ -37,6 +43,7 @@ export type ApprovalHost = Readonly<{
 
 export type Host = {
   approval?: ApprovalHost
+  askOfficer?: (input: OfficerAsk) => Promise<OfficerAskResult | undefined>
   subagents?: SubagentHost
   loader: {
     builtins: Record<string,unknown>

@@ -82,6 +82,7 @@ export function previewConfig(config: GuardConfig, availability?: SandboxAvailab
       : `当前仅可查看：policy.active 选择无效。请在右侧栏选择配置文件（${config.policyFiles.join('、')}）。`]
   const externalLines = config.externals.map(entry =>
     `- ${entry.name}：${verdictText(entry.mode)}${entry.available ? '' : '（当前不可用）'}${entry.fingerprint === undefined ? '' : `；定义摘要：${entry.fingerprint.slice(0, 16)}`}`)
+  const skillLines = config.skills.map(entry => `- ${entry.name}：${verdictText(entry.mode)}`)
   const lines = [
     '会话守卫配置预览', `规则来源：${config.source}`,
     ...fallback,
@@ -95,6 +96,9 @@ export function previewConfig(config: GuardConfig, availability?: SandboxAvailab
     '外部工具',
     ...(externalLines.length > 0 ? externalLines : ['- 无（未配置额外插件工具或 MCP 工具）']),
     '',
+    '工作区技能',
+    ...(skillLines.length > 0 ? skillLines : ['- 无（未配置 Guard 控制的技能）']),
+    '',
     '执行依赖',
     ...(dependencies.length > 0 ? dependencies : ['- 无（未选择可启动进程的工具）']),
     '',
@@ -102,6 +106,8 @@ export function previewConfig(config: GuardConfig, availability?: SandboxAvailab
     `- 强制保护：读取与写入 ${guardDir} 及其子树一律拒绝，任何 allow 都不能覆盖。`,
     '- 工作区外读写一律拒绝；标为“需批准”的路径或执行由用户在单次调用前批准。',
     '- 外部工具只按工具名整体 allow/ask/deny；Guard 不分析其内部文件、网络、进程或凭据副作用。只有配置且当前可用的工具会在本激活中发布；运行中可用性或定义摘要变化只拒绝该工具，新的激活需要重新确认当前可用目录。',
+    '- 工作区技能工具只列出本策略中 allow/ask 的技能；未列出的技能不会出现在该工具的说明中，也不能加载。技能正文是模型输入，加载后仍受本策略的其他工具限制。',
+    '- 技能预览只显示配置的名称和模式；是否可用按激活时的工作区发现结果判断，未发现、越界或超大的技能不会发布。',
     '- Web 仅按已选 Web 工具的 allow/ask/deny 生效，不限制其他进程、终端或模型网络。', '- 执行权限仅由已选 grep、bash 的实际能力推导；能力缺失或未选择时拒绝。',
     '- 本预览只描述当前配置与依赖，不代替执行层对身份、版本和真实对象的实时核验。',
   ]
@@ -117,6 +123,7 @@ export function previewConfig(config: GuardConfig, availability?: SandboxAvailab
       read, write, askRead, askWrite, execute, web,
     ]),
     ...(config.externals.length === 0 ? [] : [config.externals.map(entry => [entry.name, entry.mode])]),
+    ...(config.skills.length === 0 ? [] : [config.skills.map(entry => [entry.name, entry.mode])]),
   ])
   const digest = createHash('sha256').update(payload ?? '').digest('hex')
   return Object.freeze({ text: lines.join('\n'), digest })

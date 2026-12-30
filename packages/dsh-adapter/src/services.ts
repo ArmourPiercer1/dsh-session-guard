@@ -50,6 +50,7 @@ export type ApprovalHost = Readonly<{
 }>
 
 export type Host = {
+  get?: (name: string) => unknown
   approval?: ApprovalHost
   askOfficer?: (input: OfficerAsk) => Promise<OfficerAskResult | undefined>
   reportOfficer?: (report: OfficerAskReport) => void
@@ -79,6 +80,10 @@ export type Host = {
     searchReady(...args: unknown[]): Promise<boolean>
     fetchReady(...args: unknown[]): Promise<boolean>
   }
+  skills?: {
+    list(options?: { cwd?: string; scope?: object; signal?: AbortSignal }): Promise<readonly unknown[]>
+    get(name: string, options?: { cwd?: string; scope?: object; signal?: AbortSignal }): Promise<unknown>
+  }
   tools:{
     get(name:string, owner?:object):unknown
     getAll(owner?:object):readonly {name:string}[]
@@ -96,10 +101,12 @@ export type Host = {
 export type ExternalToolBinding = Readonly<{
   name:string; mode:'allow' | 'ask' | 'deny'; definition?:object
 }>
+export type SkillBinding = Readonly<{ name:string; mode:'allow' | 'ask' | 'deny' }>
 export type Binding = Readonly<{
   context:Context; snapshot:Snapshot; approvalSnapshot?: Snapshot; key:ToolKey; service:string
   web?: Readonly<Partial<Record<WebName,ToolKey>>>
   external?: readonly ExternalToolBinding[]
+  skills?: readonly SkillBinding[]
   current?: ()=>boolean
 }>
 export type Registration = Readonly<{

@@ -1,3 +1,4 @@
+import { guardSkillProvider } from './guard-skills.ts'
 import type { Installation, Agent, Binding, Host, HostScope, Product, Registration, WebPolicy } from './services.ts'
 import { createReader } from './tools.ts'
 import { createManagedRoot, managedReaderPolicy, MANAGED_PRESET_ID, MANAGED_PRESET_NAME, type ManagedResolverHost } from './managed.ts'
@@ -164,11 +165,12 @@ function removeBuiltin(claim: Claim | undefined): void {
   if (!claim) return
   if (claim.builtins[claim.key] === claim.provider) delete claim.builtins[claim.key]
 }
-function presetDefinition(id: string, name: string, providerKey: string, withWeb: boolean, builtins: Record<string, unknown>, programs: Installation | undefined, backendType: string): unknown {
+function presetDefinition(id: string, name: string, providerKey: string, withWeb: boolean, builtins: Record<string, unknown>, programs: Installation | undefined, backendType: string, skillProviderKey: string): unknown {
   const isolate = { fs: true, managedBinding: true, ...(withWeb ? { web: true } : {}) }
   const config = [
     ...(programs?.bash ? [{ id: 'terminals', name: builtins.terminal ? 'cordis:terminal' : '@deepseek-ai/dsh-terminal' }] : []),
     { id: 'provider', name: `cordis:${providerKey}` },
+    { id: 'guard-skills', name: `cordis:${skillProviderKey}` },
     { id: 'native', name: builtins.read ? 'cordis:read' : '@deepseek-ai/dsh-tool-fs', config: { read: true, readImage: false, write: true, edit: true, applyPatch: false } },
     ...((programs?.grep || programs?.glob) ? [{ id: 'native-search', name: builtins.fsSearch ? 'cordis:fsSearch' : '@deepseek-ai/dsh-tool-fs-search', config: { sampleOverCapGlobResults: false } }] : []),
     ...(programs?.bash ? [{ id: 'native-pty', name: builtins.bashPersistent ? 'cordis:bashPersistent' : '@deepseek-ai/dsh-tool-bash-persistent', config: { backendType, timeoutMs: 30000, maxOutputChars: 32_768 } }] : []),
@@ -271,6 +273,10 @@ export async function registerPreset(
   const backendType = id + '-' + globalThis.crypto.randomUUID()
   const readerHost: Host = {
     loader: ctx.loader,
+    get: name => {
+      const get = (ctx as unknown as { get?: (key: string) => unknown }).get
+      return typeof get === 'function' ? Reflect.apply(get, ctx, [name]) : undefined
+    },
     ...(ctx.approval === undefined ? {} : { approval: ctx.approval }),
     ...(askOfficer === undefined ? {} : { askOfficer }),
     ...(reportOfficer === undefined ? {} : { reportOfficer }),
@@ -289,6 +295,7 @@ export async function registerPreset(
       : undefined)
 
   let claim: Claim | undefined
+  let skillClaim: Claim | undefined
   const managedRoots = new Map<Agent, () => void>()
   const installManagedRoot = (scope: HostScope, agent: Agent): void => {
     if (managedRoots.has(agent)) return
@@ -377,6 +384,9 @@ export async function registerPreset(
         const owned = claim
         claim = undefined
         removeBuiltin(owned)
+        const ownedSkills = skillClaim
+        skillClaim = undefined
+        removeBuiltin(ownedSkills)
       })
       for (const [agent, releaseRoot] of [...managedRoots]) {
         managedRoots.delete(agent)
@@ -394,9 +404,10 @@ export async function registerPreset(
       ctx.on('dispose', () => dispose().catch(() => undefined)),
       'dispose hook',
     )
+      skillClaim = claimBuiltin(ctx, id, guardSkillProvider)
       claim = claimBuiltin(ctx, id, reader.provider)
       unregister = requireRelease(
-        await ctx.agentPresets.register(presetDefinition(id, name, claim.key, withWeb, claim.builtins, programs, backendType)),
+        await ctx.agentPresets.register(presetDefinition(id, name, claim.key, withWeb, claim.builtins, programs, backendType, skillClaim.key)),
         'preset registration',
       )
     if (!open) throw new Error('registration disposed')

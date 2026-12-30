@@ -1,6 +1,6 @@
 # P6 外部插件/MCP 工具策略（普通受限会话）
 
-2026-12-31。此增量只支持宿主的全局插件工具和 MCP 工具；工作区技能随后单独实现。受管 `dsh-guard-managed-v040` 预设目前显式拒绝 `externalTools`。
+2026-12-31。本文件只说明宿主的全局插件工具和 MCP 工具；工作区技能在 [skills.md](skills.md) 独立实现。受管 `dsh-guard-managed-v040` 预设目前显式拒绝 `externalTools`。
 
 ## 策略语法
 
@@ -36,11 +36,11 @@ externalTools:
 
 - 真宿主 `tests/p6/external-policy.mjs`（P4 workspace 固定 DSH 0.3.0-rc.1 宿主 CI job 追加执行，Node 24.22.3）：100 个测试插件工具按 allow/ask/deny 分配；10 个真实 MCP/stdio 服务中 9 个启动（18 工具）、1 个启动失败不拖垮宿主；验证 88 个信任后可见工具、allow、测试替身 `ctx.approval.request` 的 allow/reject 网关契约（不是真实宿主审批卡）、deny、不可用工具、H-A 隐藏全局工具不拖垮会话、pinned 定义消失/被替换只拒绝该工具且 native 和新激活确认后的状态正确、晚挂载后旧激活仍 `trusted` 且 native `read` 继续工作、新激活需要 `needs-review` 确认后才发布晚到工具、managed 预设对含 externalTools 策略暂停且不影响普通会话；含 100 工具热调用 p95 阈值。
 - `p1:unit` 13；P1 Firefox 78；P4/H-1 reload、P5 managed、P2 service、外部 PoC 本地回归通过。
-- 设计输入：`.artifacts/research/review-current-architecture.md`、`docs/p6/external-tools-poc.md`；本 PR 不包含技能或 managed 外部工具。
+- 设计输入：`.artifacts/research/review-current-architecture.md`、`docs/p6/external-tools-poc.md`；本文件不包含技能或 managed 外部工具，技能见 [skills.md](skills.md)。
 
 ## 明确未做
 
-- 工作区技能（10 个）接入、技能目录过滤和按技能名策略；技能工具目前不是 Guard 控制的外部工具。
+- 工作区技能已由 [skills.md](skills.md) 独立接入；本外部工具段仍不包含技能，`skill` 名称保留给 Guard 自有技能工具。
 - ask 频率限制、技能上限和按 server/工具的秒级限流；外部工具总数/每 MCP server 上限已实现并有单元断言。
 - `exec.host` 目标宿主调用的完整 Guard 语义、真实人类审批卡片中的外部工具专用展示、MCP 重连/服务状态订阅。
 - 受管 Team 预设的外部工具能力；该预设暂时拒绝 `externalTools`。

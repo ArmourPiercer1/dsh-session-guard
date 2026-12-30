@@ -1,6 +1,6 @@
 /* v040-scenarios
 [{"group":"guard","product":"guard","host":"none","backend":"none","owner":"P6","variant":"external-tools","evidence":["test:pass"],"tests":[
-  ["external-tools-policy","Opaque external tool modes are explicit, fingerprint-bound and availability-aware","External tool names and modes are validated; availability and definition fingerprints enter the preview digest"]]}]
+  ["external-tools-policy","Opaque external tool modes are explicit, per-Agent availability-aware and preview-bound","External tool names and modes are validated; availability and definition fingerprints only appear in preview text, not the preview digest or policy identity"]]}]
 */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -73,4 +73,20 @@ test('external tool limits bound total entries and each MCP server', async () =>
   const boundary = Array.from({ length: 16 }, (_, index) => `  mcp__srv__tool_${index}: allow`).join('\n')
   const { config } = await fixture(base + `externalTools:\n${boundary}\n`)
   assert.equal(config.externals.length, 16)
+})
+
+test('skill policy is explicit, per-skill and preview-bound', async () => {
+  const { config } = await fixture(base + "skills:\n  skill-allow: allow\n  skill-ask: ask\n  skill-deny: deny\n")
+  assert.deepEqual(config.skills.map(entry => [entry.name, entry.mode]), [['skill-allow', 'allow'], ['skill-ask', 'ask'], ['skill-deny', 'deny']])
+  assert.match(previewConfig(config).text, /工作区技能/)
+  assert.match(previewConfig(config).text, /skill-allow：允许/)
+  assert.match(previewConfig(config).text, /skill-deny：拒绝/)
+  const firstDigest = previewConfig(config).digest
+  const { config: changed } = await fixture(base + "skills:\n  skill-allow: allow\n  skill-ask: allow\n  skill-deny: deny\n")
+  assert.notEqual(previewConfig(changed).digest, firstDigest)
+  const { config: noSkills } = await fixture(base)
+  assert.deepEqual(noSkills.skills, [])
+  await assert.rejects(fixture(base + "skills:\n  BadName: allow\n"), /policy\.skills/)
+  await assert.rejects(fixture(base + "skills:\n  skill-allow: permit\n"), /policy\.skills\.skill-allow/)
+  await assert.rejects(fixture(base + "skills:\n  - skill-allow\n"), /policy\.skills/)
 })

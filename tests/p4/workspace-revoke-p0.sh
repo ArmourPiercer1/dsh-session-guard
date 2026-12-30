@@ -38,3 +38,6 @@ env -i PATH="$PATH" HOME="$run/home" DSH_HOME="$run/dsh-home" DSH_PACKAGE_ROOT="
 mkdir -p "$run/perf-home" "$run/perf-dsh-home"
 env -i PATH="$PATH" HOME="$run/perf-home" DSH_HOME="$run/perf-dsh-home" DSH_PACKAGE_ROOT="$host" \
   DSH_TELEMETRY_DISABLED=1 TZ=UTC LANG=C.UTF-8 node "$repo/tests/p6/perf-cache.mjs"
+mkdir -p "$run/poc-home" "$run/poc-dsh-home"
+env -i PATH="$PATH" HOME="$run/poc-home" DSH_HOME="$run/poc-dsh-home" DSH_PACKAGE_ROOT="$host" \
+  DSH_TELEMETRY_DISABLED=1 TZ=UTC LANG=C.UTF-8 node "$repo/tests/poc/p6-external-tools.mjs"

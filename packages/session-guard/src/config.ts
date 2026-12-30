@@ -482,6 +482,22 @@ function policyControlPath(workspace: string): string {
   return workspace === '/' ? '/' + POLICY_DIR : workspace + '/' + POLICY_DIR
 }
 
+/** Cheap change token for the current policy selection. It never parses policy YAML. */
+export function readPolicyProbe(workspace: string): string {
+  if (typeof workspace !== 'string' || canonicalPath('.', workspace) !== workspace) fail('context.workspace', 'provide one canonical absolute workspace directory')
+  const selection = readPolicySelection(workspace)
+  if (selection.active === undefined) return JSON.stringify(selection)
+  const control = policyControlPath(workspace)
+  try {
+    const parent = lstatSync(control, { bigint: true })
+    const file = lstatSync(control + '/' + selection.active, { bigint: true })
+    const safe = parent.isDirectory() && !parent.isSymbolicLink() && file.isFile() && !file.isSymbolicLink() && file.nlink === 1n
+    return JSON.stringify([selection, safe, String(parent.dev), String(parent.ino), String(parent.ctimeNs), String(file.dev), String(file.ino), String(file.ctimeNs), String(file.size), String(file.mtimeNs)])
+  } catch {
+    return JSON.stringify([selection, 'unreadable'])
+  }
+}
+
 export function readPolicyDocument(workspace: string, file?: string): PolicyDocument {
   if (file !== undefined) return readPolicyFile(workspace, file)
   if (typeof workspace !== 'string' || canonicalPath('.', workspace) !== workspace) fail('context.workspace', 'provide one canonical absolute workspace directory')

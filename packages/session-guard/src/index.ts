@@ -9,7 +9,7 @@ import {
 } from '@dsh-session-guard/dsh-adapter'
 import { authorizeWeb, sandboxAvailability } from '@dsh-session-guard/execution'
 import type { Capability, Context, ToolKey } from '@dsh-session-guard/policy'
-import { readConfigCandidate, readPolicySelection, readSelectedConfig, type GuardConfig } from './config.ts'
+import { readConfigCandidate, readPolicyProbe, readPolicySelection, readSelectedConfig, type GuardConfig } from './config.ts'
 import { previewConfig, type SandboxAvailability } from './preview.ts'
 import { createGuardTrust, type Challenge, type GuardTrustDetails, type TrustMode, type TrustScope } from './trust.ts'
 import { createGuardSessionService } from './service.ts'
@@ -188,14 +188,21 @@ function configuredCapabilities(deps: GuardActivationDeps): Capability[] {
 }
 function readAuthoritative(
   host: Host, agent: Agent, id: string, deps: GuardActivationDeps, generation: number, revision: number,
+  cache?: { key?: string; config?: GuardConfig },
 ): GuardConfig {
   const workspace = workspacePath(host, agent, deps)
   assertSafeWorkspaceHome(workspace, deps.home)
   if (!presetMatches(host, agent, id)) throw new Error('guard preset is not composed for this session')
   const subject = Object.freeze({ host: deps.hostId, session: agent.session.id, generation, product: 'guard' as const })
   const context: Context = Object.freeze({ workspace, revision, subject })
+  const key = `${generation}\0${revision}\0${readPolicyProbe(workspace)}`
+  if (cache !== undefined && cache.key === key && cache.config !== undefined) return cache.config
   const config = readSelectedConfig(context, configuredCapabilities(deps))
   assertSupported(config, deps.programs)
+  if (cache !== undefined) {
+    cache.key = key
+    cache.config = config
+  }
   // The old lease can still mask tools. The new lease verifies live definitions after detach.
   return config
 }
@@ -206,6 +213,7 @@ function makeEntry(
   let closed = false, epoch = 0, acquired = false
   let confirmed: GuardConfig | undefined
   let observed: Observed | undefined
+  const readCache: { key?: string; config?: GuardConfig } = {}
   const initialWorkspace = workspacePath(host, agent, deps)
   assertSafeWorkspaceHome(initialWorkspace, deps.home)
   const generation = nextGeneration()
@@ -213,7 +221,7 @@ function makeEntry(
   const authoritative = (): GuardConfig => {
     const base = observed
     const probe = readAuthoritative(
-      host, agent, registration.id, deps, base?.generation ?? generation, base?.revision ?? 1,
+      host, agent, registration.id, deps, base?.generation ?? generation, base?.revision ?? 1, readCache,
     )
     const identity = configIdentity(probe)
     if (base === undefined) {
@@ -222,7 +230,7 @@ function makeEntry(
     }
     if (base.identity === identity) return probe
     const revision = incrementCounter(base.revision, 'guard policy revision')
-    const fresh = readAuthoritative(host, agent, registration.id, deps, base.generation, revision)
+    const fresh = readAuthoritative(host, agent, registration.id, deps, base.generation, revision, readCache)
     observed = Object.freeze({ identity: configIdentity(fresh), generation: base.generation, revision })
     return fresh
   }

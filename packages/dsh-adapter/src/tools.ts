@@ -1,6 +1,7 @@
 import { fileChanges, mutationsFor, type Mutation } from './file-changes.ts'
 import { nativeLifetime, type NativeSession, webLifetime } from './dispose.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
 import type { Installation, TerminalService, ProgramName, Agent, Binding, Execution, Host, HostScope, Product, WebName, WebPolicy } from './services.ts'
 
 import { DENIED, WEB_DENIED, WEB_NAMES, bindingCurrent, freezeBinding, isWebName, present, record,
@@ -147,32 +148,21 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     if (requirement === undefined) return next()
     if (requirement.kind === 'deny') return { kind: 'deny', reason: requirement.reason }
     const need = requirement.need
-    const now = Date.now()
-    const opened = approvals.open({
-      sessionId: lease.context.subject.session, generation: lease.context.subject.generation,
-      revision: lease.context.revision, tool: exec.name,
-      ...(exec.callId === undefined ? {} : { callId: exec.callId }),
-      reason: need.reason, details: need.details, createdAt: now, deadline: now + APPROVAL_WINDOW_MS, executionWindowMs: APPROVAL_EXECUTION_WINDOW_MS,
-    })
-    if (!opened.ok) return { kind: 'deny', reason: `guard approval unavailable: ${opened.error.message}` }
-    const id = opened.value.request.id
-    const controller = new AbortController()
-    let timedOut = false
-    const timer = setTimeout(() => { timedOut = true; controller.abort() }, APPROVAL_WINDOW_MS)
-    const signal = exec.signal === undefined ? controller.signal : AbortSignal.any([exec.signal, controller.signal])
+    const id = randomUUID()
     let officerAttempted = false
+    let officerAdvisory: Awaited<ReturnType<NonNullable<Host['askOfficer']>>> | undefined
     const reportOfficer = (outcome: 'allowed' | 'denied' | 'fallback' | 'apply-failed' | 'expired' | 'cancelled', execution?: 'executed' | 'failed'): void => {
       if (ctx.reportOfficer === undefined) return
       try { ctx.reportOfficer({ agent: exec.agent, askId: id, sessionId: lease.context.subject.session, outcome, ...(execution === undefined ? {} : { execution }) }) } catch {}
     }
-    if (ctx.askOfficer !== undefined && !timedOut) {
+    if (ctx.askOfficer !== undefined) {
       officerAttempted = true
       try {
-        await ctx.askOfficer({
+        officerAdvisory = await ctx.askOfficer({
           agent: exec.agent, askId: id, sessionId: lease.context.subject.session, generation: lease.context.subject.generation,
           workspace: lease.context.workspace, policyRevision: lease.context.revision,
           tool: exec.name, summary: need.summary, reason: need.reason, details: need.details, effects: need.effects,
-          ...(exec.callId === undefined ? {} : { callId: exec.callId }), signal,
+          ...(exec.callId === undefined ? {} : { callId: exec.callId }), ...(exec.signal === undefined ? {} : { signal: exec.signal }),
         })
       } catch {}
     }
@@ -180,21 +170,48 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     // path that grants Guard execution, and a Guard lease revoked during the
     // review fails closed without asking the host to approve.
     if (officerAttempted && !validLease(exec.agent, lease)) {
-      clearTimeout(timer)
       reportOfficer('denied')
       return { kind: 'deny', reason: 'guard session is no longer active' }
     }
-    if (officerAttempted) reportOfficer(timedOut ? 'expired' : 'fallback')
+    // Start the human approval window only after the advisory Officer review,
+    // so a slow review cannot consume the user's response time.
+    const now = Date.now()
+    const opened = approvals.open({
+      id,
+      sessionId: lease.context.subject.session, generation: lease.context.subject.generation,
+      revision: lease.context.revision, tool: exec.name,
+      ...(exec.callId === undefined ? {} : { callId: exec.callId }),
+      reason: need.reason, details: need.details, createdAt: now, deadline: now + APPROVAL_WINDOW_MS, executionWindowMs: APPROVAL_EXECUTION_WINDOW_MS,
+    })
+    if (!opened.ok) {
+      if (officerAttempted) reportOfficer('denied')
+      return { kind: 'deny', reason: `guard approval unavailable: ${opened.error.message}` }
+    }
+    if (officerAttempted) reportOfficer('fallback')
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => { timedOut = true; controller.abort() }, APPROVAL_WINDOW_MS)
+    const signal = exec.signal === undefined ? controller.signal : AbortSignal.any([exec.signal, controller.signal])
+    const advisory = officerAdvisory === undefined ? undefined : `${officerAdvisory.decision}${officerAdvisory.reason === undefined ? '' : ' — ' + officerAdvisory.reason}`
+      .replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 600)
+    const displayReason = advisory === undefined ? need.displayReason : Object.freeze({
+      en: need.displayReason.en + '\nOfficer recommendation (advisory, untrusted): ' + advisory,
+      zh: need.displayReason.zh + '\nOfficer 建议（仅供参考、不可信）：' + advisory,
+    })
     let outcome: 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable' = 'unavailable'
     try {
       if (ctx.approval === undefined) outcome = 'unavailable'
       else outcome = await ctx.approval.request({
         agent: exec.agent, toolName: exec.name, ...(exec.callId === undefined ? {} : { callId: exec.callId }),
-        reason: need.reason, displayReason: need.displayReason, signal,
+        reason: need.reason, displayReason, signal,
       })
     } catch { outcome = 'unavailable' } finally { clearTimeout(timer) }
     const at = Date.now()
     if (outcome === 'allowed-once' && !timedOut && at < now + APPROVAL_WINDOW_MS) {
+      if (!validLease(exec.agent, lease)) {
+        reportOfficer('denied')
+        return { kind: 'deny', reason: 'guard session is no longer active' }
+      }
       const decision = approvals.decide(id, 'allow-once', at, 'host')
       if (decision.ok) {
         const consumed = approvals.consume(id, at, exec.callId)

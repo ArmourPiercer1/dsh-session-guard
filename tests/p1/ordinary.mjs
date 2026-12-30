@@ -92,7 +92,7 @@ tools:
   const observerLog = join(EVIDENCE, 'observer.jsonl')
   const answererLog = join(EVIDENCE, 'answerer.jsonl')
   const answerModePath = join(EVIDENCE, 'answer-mode.txt')
-  writeFileSync(answerModePath, 'allow\n')
+  writeFileSync(answerModePath, 'pass\n')
   const observerPlugin = pathToFileURL(join(process.cwd(), 'tests', 'p1', 'plugins', 'guard-observer.mjs')).href
   writePatch(patch, `- id: dsh-session-guard
   config:
@@ -312,6 +312,11 @@ tools:
   check('p1-policy-candidate-rejects-unbound-session', unboundCandidate === 403, `status=${unboundCandidate}`)
 
   await sendPrompt('P1-GUARD-READ')
+  const autoApprovalCard = page.locator('[data-approval-key]').first()
+  await autoApprovalCard.waitFor({ state: 'visible', timeout: 45_000 })
+  const autoApprovalText = await autoApprovalCard.innerText()
+  check('p1-auto-ask-host-card', /Officer recommendation|Officer 建议/.test(autoApprovalText) && /P1 auto officer approved/.test(autoApprovalText), autoApprovalText.slice(0, 600))
+  await autoApprovalCard.getByRole('button', { name: /Allow once|允许一次/i }).click()
   await page.getByText('P1 guard done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })
   await wait(500)
   const observer = readJsonl(observerLog)
@@ -408,15 +413,18 @@ tools:
     && await page.getByText(/Execution: completed|执行：已完成/i).first().isVisible(), 'ask card separates Officer approval, Guard grant and execution receipt')
   check('p1-officer-delegated-tools', await page.getByText(/Ask-bound tools: glob|自动交给 Officer 的类型：glob/i).first().isVisible(), 'delegated ask type is shown in the Officer panel')
   check('p1-officer-auto-envelope', await page.getByText(/Effects: execute|效果：execute/i).first().isVisible() && await page.getByText(/Policy revision: 1|策略修订：1/i).first().isVisible(), 'ask-bound review shows effects and policy revision')
-  writeFileSync(answerModePath, 'reject\n')
   await sendPrompt('P1-AUTO-TAKEOVER')
+  const vetoApprovalCard = page.locator('[data-approval-key]').first()
+  await vetoApprovalCard.waitFor({ state: 'visible', timeout: 20_000 })
+  const vetoApprovalText = await vetoApprovalCard.innerText()
+  await vetoApprovalCard.getByRole('button', { name: /^(Reject|拒绝)$/i }).click()
   await page.getByText('P1 auto takeover done', { exact: true }).first().waitFor({ state: 'visible', timeout: 20_000 })
   const autoAfter = readJsonl(observerLog)
   const autoDenied = autoAfter.find(entry => entry.event === 'tool-result' && entry.sessionId === guardSession && entry.tool === 'glob'
     && String(entry.arguments?.path ?? '').includes('takeover') && entry.isError === true)
-  const vetoRequest = readJsonl(answererLog).find(entry => entry.event === 'request' && entry.tool === 'glob' && entry.mode === 'reject')
   await page.getByText(/Guard: denied|守卫：拒绝/i).first().waitFor({ state: 'visible', timeout: 8_000 })
-  check('p1-auto-ask-user-veto', autoDenied !== undefined && vetoRequest !== undefined && await page.getByText(/Guard: denied|守卫：拒绝/i).first().isVisible(), JSON.stringify(autoDenied))
+  check('p1-auto-ask-user-veto', autoDenied !== undefined && /Officer recommendation|Officer 建议/.test(vetoApprovalText)
+    && await page.getByText(/Guard: denied|守卫：拒绝/i).first().isVisible(), JSON.stringify(autoDenied))
   const vetoCard = page.getByRole('group', { name: /Guard approval for glob/i }).filter({ hasText: 'allowed/takeover' }).first()
   check('p1-auto-ask-officer-recommendation-overridden', await vetoCard.isVisible().catch(() => false)
     && await vetoCard.getByText(/Officer approved|Officer 已批准/i).first().isVisible().catch(() => false)

@@ -100,6 +100,11 @@ skills:
 ${Object.entries(skillModes).map(([name, mode]) => `  ${name}: ${mode}`).join('\n')}
 `)
 
+  check('p6-schema-fixture-external-124', Object.keys(external).length === 124, String(Object.keys(external).length))
+  check('p6-schema-fixture-skills-10', Object.keys(skillModes).length === 10, String(Object.keys(skillModes).length))
+  check('p6-schema-fixture-read-rules-100', deepFiles.length === 100, String(deepFiles.length))
+  check('p6-schema-fixture-unavailable-4', ['mcp__late__echo', 'mcp__late__label', 'mcp__failed__echo', 'mcp__failed__label'].every(name => external[name] === 'allow'), 'late/failed fixture names')
+
   const script = join(EVIDENCE, 'script.json')
   writeFileSync(script, JSON.stringify({
     contextWindow: 100000,
@@ -183,9 +188,10 @@ ${Object.entries(skillModes).map(([name, mode]) => `  ${name}: ${mode}`).join('\
   await page.getByText('p6 schema hello done', { exact: true }).waitFor({ state: 'visible', timeout: 45_000 })
 
   const requests = readJsonl(join(EVIDENCE, 'model.jsonl')).filter(entry => entry.type === 'request')
-  const full = requests.find(entry => entry.toolNames?.includes('skill') && entry.toolNames?.includes('p6_extra_000') && entry.toolNames?.includes('mcp__poc0__echo'))
+  const full = requests.find(entry => entry.rule === 0 && entry.toolNames?.includes('skill') && entry.toolNames?.includes('p6_extra_000') && entry.toolNames?.includes('mcp__poc0__echo'))
   check('p6-schema-full-request-seen', full !== undefined, JSON.stringify(requests.map(entry => ({ rule: entry.rule, count: entry.toolNames?.length }))))
   if (full !== undefined) {
+    check('p6-schema-post-trust-request', full.rule === 0, JSON.stringify(requests.map(entry => entry.rule)))
     const expected = ['read', 'bash', 'skill',
       ...Object.entries(extraModes).filter(([, mode]) => mode !== 'deny').map(([name]) => name),
       ...Object.entries(mcpModes).filter(([name, mode]) => mode !== 'deny' && !name.startsWith('mcp__late__') && !name.startsWith('mcp__failed__')).map(([name]) => name),
@@ -193,11 +199,11 @@ ${Object.entries(skillModes).map(([name, mode]) => `  ${name}: ${mode}`).join('\
     check('p6-schema-visible-tool-set', JSON.stringify([...full.toolNames].sort()) === JSON.stringify(expected), JSON.stringify({ actual: full.toolNames.length, expected: expected.length }))
     check('p6-schema-count', full.hostToolSchemaCount === expected.length, JSON.stringify({ count: full.hostToolSchemaCount, expected: expected.length }))
     check('p6-schema-bytes-and-hash', Number.isSafeInteger(full.hostToolSchemaBytes) && full.hostToolSchemaBytes > 0 && /^[0-9a-f]{64}$/.test(full.hostToolSchemaSha256 ?? ''), JSON.stringify({ bytes: full.hostToolSchemaBytes, sha256: full.hostToolSchemaSha256 }))
-    check('p6-schema-message-and-system-bytes', full.hostMessageBytes > 0 && full.hostSystemPromptBytes > 0, JSON.stringify({ messages: full.hostMessageBytes, systemPrompt: full.hostSystemPromptBytes, messageCount: full.messageCount }))
+    check('p6-schema-message-and-system-bytes', full.hostMessageBytes > 0 && full.hostSystemMessageBytes > 0 && Number.isSafeInteger(full.hostSystemFieldBytes), JSON.stringify({ messages: full.hostMessageBytes, systemMessages: full.hostSystemMessageBytes, systemField: full.hostSystemFieldBytes, messageCount: full.messageCount }))
     report.hostPayload = {
       toolSchemaCount: full.hostToolSchemaCount, toolSchemaBytes: full.hostToolSchemaBytes,
       toolSchemaSha256: full.hostToolSchemaSha256, messageBytes: full.hostMessageBytes,
-      systemPromptBytes: full.hostSystemPromptBytes, messageCount: full.messageCount,
+      systemMessageBytes: full.hostSystemMessageBytes, systemFieldBytes: full.hostSystemFieldBytes, messageCount: full.messageCount,
     }
     console.log('HOST_PAYLOAD', JSON.stringify(report.hostPayload))
   }

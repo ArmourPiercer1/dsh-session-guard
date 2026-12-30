@@ -147,10 +147,11 @@ export function apply(ctx, config) {
       const response = nextResponse(rule, options)
       const toolNames = (options.tools ?? []).map(tool => tool.name)
       const toolSchemaText = JSON.stringify(options.tools ?? [])
-      const systemText = (options.messages ?? [])
+      const systemMessageText = (options.messages ?? [])
         .filter(message => message?.role === 'system')
         .flatMap(message => (message?.content ?? []).filter(block => block?.type === 'text').map(block => block.text))
         .join('\n')
+      const systemFieldText = typeof options.system === 'string' ? options.system : ''
       log({
         type: 'request', provider: options.provider, model: options.model,
         sessionId: options.sessionId, purpose: options.purpose, toolNames,
@@ -160,7 +161,8 @@ export function apply(ctx, config) {
         hostToolSchemaBytes: Buffer.byteLength(toolSchemaText, 'utf8'),
         hostToolSchemaSha256: createHash('sha256').update(toolSchemaText).digest('hex'),
         hostMessageBytes: Buffer.byteLength(JSON.stringify(options.messages ?? []), 'utf8'),
-        hostSystemPromptBytes: Buffer.byteLength(systemText, 'utf8'),
+        hostSystemMessageBytes: Buffer.byteLength(systemMessageText, 'utf8'),
+        hostSystemFieldBytes: Buffer.byteLength(systemFieldText, 'utf8'),
         delayMs: response?.delayMs ?? 0,
       })
       if (response?.delayMs > 0) await sleep(response.delayMs, options.signal)

@@ -122,6 +122,7 @@ skills:
   writeFileSync(script, JSON.stringify({
     contextWindow: 100000,
     rules: [
+      { contains: 'P6-CARD-LONG-TEXT', responses: [{ tool: 'card_ask', args: { marker: 'LONG_MARK_' + 'X'.repeat(2000) } }, { text: 'p6 card long text done' }] },
       { contains: 'P6-CARD-SAFE-TEXT', responses: [{ tool: 'card_ask', args: { marker: 'P6_SAFE\u202e\nLINE' } }, { text: 'p6 card safe text done' }] },
       { contains: 'P6-CARD-UNAVAILABLE', responses: [{ tool: 'skill', args: { name: 'card-skill' } }, { text: 'p6 card unavailable done' }] },
       { contains: 'P6-CARD-CANCEL', responses: [{ tool: 'card_ask', args: { marker: 'EXT_CANCEL' } }, { text: 'p6 card cancel done' }] },
@@ -168,16 +169,18 @@ skills:
   // External-tool ask: card text, no execution before click, then Allow once.
   await send('P6-CARD-EXTERNAL-ALLOW')
   const first = await nextCard()
-  check('p6-card-external-shows-tool', /card_ask/.test(first.text) && /EXT_ALLOW/.test(first.text), first.text)
+  check('p6-card-external-shows-tool', /card_ask/.test(first.text) && /EXT_ALLOW/.test(first.text) && /external tool|外部工具/i.test(first.text) && /not effect-analyzed|不分析/i.test(first.text), first.text)
   check('p6-card-external-not-before-allow', !existsSync(markerLog) || !logLines(markerLog).some(entry => entry.event === 'execute' && entry.marker === 'EXT_ALLOW'))
   await first.card.getByRole('button', { name: /Allow once|允许一次/i }).click()
   await done('p6 card external allow done')
+  await wait(300)
+  check('p6-card-external-card-dismissed', await page.locator('[data-approval-key]:visible').count() === 0)
   check('p6-card-external-allowed-executes', logLines(markerLog).some(entry => entry.event === 'execute' && entry.marker === 'EXT_ALLOW'))
 
   // A second call must raise a fresh card, not reuse the prior Allow once.
   await send('P6-CARD-EXTERNAL-REPEAT')
   const second = await nextCard()
-  check('p6-card-external-repeat-new-card', second.key === undefined || first.key === undefined || second.key !== first.key, JSON.stringify({ first: first.key, second: second.key }))
+  check('p6-card-external-repeat-new-card', typeof first.key === 'string' && typeof second.key === 'string' && first.key !== second.key, JSON.stringify({ first: first.key, second: second.key }))
   await second.card.getByRole('button', { name: /Allow once|允许一次/i }).click()
   await done('p6 card external repeat done')
   check('p6-card-external-repeat-executes', logLines(markerLog).some(entry => entry.event === 'execute' && entry.marker === 'EXT_REPEAT'))
@@ -193,8 +196,9 @@ skills:
   const observerBeforeSkill = logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'skill' && entry.isError === false).length
   await send('P6-CARD-SKILL-ALLOW')
   const skillCard = await nextCard()
-  check('p6-card-skill-card-names-skill', /card-skill/.test(skillCard.text) && /workspace skill/i.test(skillCard.text), skillCard.text)
+  check('p6-card-skill-card-names-skill', /card-skill/.test(skillCard.text) && /workspace skill|工作区技能/i.test(skillCard.text), skillCard.text)
   check('p6-card-skill-card-no-body', !skillCard.text.includes('CARD_SKILL_BODY') && !skillCard.text.includes('P6 approval card skill.'), skillCard.text)
+  check('p6-card-skill-not-loaded-before-allow', !logLines(observerLog).some(entry => entry.event === 'tool-result' && entry.tool === 'skill' && (entry.isError === false || String(entry.text ?? '').includes('CARD_SKILL_BODY'))), JSON.stringify(logLines(observerLog).filter(entry => entry.tool === 'skill')))
   await skillCard.card.getByRole('button', { name: /Allow once|允许一次/i }).click()
   await done('p6 card skill allow done')
   const skillResults = logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'skill' && entry.isError === false)
@@ -204,10 +208,14 @@ skills:
   const allowedSkillCount = skillResults.length
   await send('P6-CARD-SKILL-REJECT')
   const skillReject = await nextCard()
+  check('p6-card-skill-repeat-new-card', typeof skillCard.key === 'string' && typeof skillReject.key === 'string' && skillCard.key !== skillReject.key, JSON.stringify({ allow: skillCard.key, reject: skillReject.key }))
   await skillReject.card.getByRole('button', { name: /^(Reject|拒绝)$/i }).click()
   await done('p6 card skill reject done')
   const rejectedSkillResults = logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'skill' && entry.isError === false)
   check('p6-card-skill-reject-does-not-load', rejectedSkillResults.length === allowedSkillCount, JSON.stringify(rejectedSkillResults.slice(allowedSkillCount)))
+  check('p6-card-skill-reject-error-no-body', logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'skill' && entry.isError === true).every(entry => !String(entry.text ?? '').includes('CARD_SKILL_BODY')))
+  await wait(300)
+  check('p6-card-skill-reject-card-dismissed', await page.locator('[data-approval-key]:visible').count() === 0)
 
   // Deny: no card, no approval request, no execution.
   const answerBeforeDeny = logLines(answererLog).filter(entry => entry.event === 'request').length
@@ -227,6 +235,7 @@ skills:
   await send('P6-CARD-UNAVAILABLE')
   await done('p6 card unavailable done')
   check('p6-card-unavailable-no-load', logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'skill' && entry.isError === false).length === skillCountBeforeUnavailable)
+  check('p6-card-unavailable-error-no-body', logLines(observerLog).filter(entry => entry.event === 'tool-result' && entry.tool === 'skill' && entry.isError === true).every(entry => !String(entry.text ?? '').includes('CARD_SKILL_BODY')))
 
   // Control/bidi/long text is escaped in the human-facing approval summary.
   writeFileSync(modePath, 'pass\n')
@@ -237,7 +246,16 @@ skills:
   await done('p6 card safe text done')
   check('p6-card-safe-text-no-execution', !logLines(markerLog).some(entry => entry.event === 'execute' && typeof entry.marker === 'string' && entry.marker.includes('P6_SAFE')))
 
+  await send('P6-CARD-LONG-TEXT')
+  const longCard = await nextCard()
+  check('p6-card-long-text-truncated', /\[truncated; \d+ chars total\]/.test(longCard.text), longCard.text.slice(-400))
+  await longCard.card.getByRole('button', { name: /^(Reject|拒绝)$/i }).click()
+  await done('p6 card long text done')
+  check('p6-card-long-text-no-execution', !logLines(markerLog).some(entry => entry.event === 'execute' && typeof entry.marker === 'string' && entry.marker.startsWith('LONG_MARK_')))
+
   const requests = logLines(answererLog).filter(entry => entry.event === 'request')
+  const externalRequest = requests.find(entry => entry.tool === 'card_ask' && entry.mode === 'pass')
+  check('p6-card-external-answerer-reason', externalRequest?.reason?.includes('external tool card_ask') === true && externalRequest?.displayReason?.en?.includes('not effect-analyzed') === true, JSON.stringify(externalRequest))
   check('p6-card-answerer-saw-external', requests.some(entry => entry.tool === 'card_ask'))
   check('p6-card-answerer-saw-skill', requests.some(entry => entry.tool === 'skill'))
   check('p6-card-answerer-modes', requests.some(entry => entry.mode === 'pass') && requests.some(entry => entry.mode === 'cancel') && requests.some(entry => entry.mode === 'unavailable'), JSON.stringify(requests.map(entry => [entry.tool, entry.mode])))
@@ -252,8 +270,9 @@ skills:
   const reportPath = join(EVIDENCE, 'report.json')
   const writeReport = () => { let text = JSON.stringify(report, null, 2) + '\n'; if (launchToken !== '') text = text.split(launchToken).join('<redacted>'); writeFileSync(reportPath, text) }
   writeReport()
-  const leaked = launchToken !== '' && [reportPath].some(file => { try { return readFileSync(file, 'utf8').includes(launchToken) } catch { return false } })
-  check('p6-card-token-not-persisted', leaked === false)
+  const textFiles = readdirSync(EVIDENCE).filter(name => /\.(log|json|txt|html|md|ya?ml)$/.test(name))
+  const leaked = launchToken !== '' && textFiles.some(name => { try { return readFileSync(join(EVIDENCE, name), 'utf8').includes(launchToken) } catch { return false } })
+  check('p6-card-token-not-persisted', leaked === false, textFiles.join(', '))
   report.ok = !failed; writeReport()
   console.log(`\n${failed ? 'FAILED' : 'PASSED'} ${report.checks.length} checks. Evidence: ${EVIDENCE}/report.json`)
   process.exit(failed ? 2 : 0)

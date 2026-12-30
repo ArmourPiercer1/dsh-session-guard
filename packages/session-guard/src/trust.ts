@@ -26,7 +26,7 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
   close(): void
 }> {
   type Binding = Readonly<{ user: string; workspace: string; rootId: string; sourceId: string; source: string; host: string; session: string; generation: number; revision: number; configDigest: string; previewDigest: string }>
-  type Pending = Readonly<{ challenge: Challenge; binding: Binding; revision: number }>
+  type Pending = Readonly<{ challenge: Challenge; binding: Binding; revision: number; keepSession: boolean }>
   type Active = Readonly<{ config: GuardConfig; binding: Binding; revision: number; scope: TrustScope }>
   type Fresh = Readonly<{ config: GuardConfig; preview: Readonly<{ text: string; digest: string }>; binding: Binding }>
   type Inspected = Readonly<{ revision: number; trusted: boolean }>
@@ -83,7 +83,7 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
       token: randomBytes(32).toString("hex"), preview: next.preview.text, digest: next.preview.digest,
       expires: Date.now() + maxAgeMs,
     })
-    pending = Object.freeze({ challenge, binding: next.binding, revision: state.revision })
+    pending = Object.freeze({ challenge, binding: next.binding, revision: state.revision, keepSession })
     return challenge
   }
   const confirmNow = (challenge: Challenge, scope: TrustScope): void => {
@@ -96,7 +96,7 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
     if (!same(entry.binding, next.binding)) throw new Error("guard configuration or effective preview changed; begin a new confirmation")
     if (scope === 'workspace') {
       const known = store.inspect(next.config, next.binding.previewDigest)
-      if (known.trusted && known.revision === entry.revision) {
+      if (known.trusted && (entry.keepSession || known.revision === entry.revision)) {
         // The same workspace trust was already current when this challenge was
         // issued. A human who explicitly chooses workspace adopts it without
         // bumping the store revision and suspending other sessions.

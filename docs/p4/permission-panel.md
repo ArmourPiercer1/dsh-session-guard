@@ -25,10 +25,10 @@ F4/F6 补测（2026-12-30）：`tests/p4/routes.test.mjs` 已覆盖 fake-host �
 ## 信任作用域（仅本会话 / 保存到工作区）
 
 - `createGuardTrust` 的人工确认现在必须显式选择 `session` 或 `workspace`。`session` 只存在于当前 Guard 激活的内存中，不写入 SQLite 信任表，其他会话/重启后的激活不会继承；`workspace` 才写入原有的 `(user, root, preset)` 信任行，按既有语义供本工作区其他 Guard 会话使用。
-- 会话作用域处于活跃状态时再次请求变更会给出新的挑战，让人类重新确认或升级为工作区信任；预览和取消保留原有 session 信任，不会静默写入磁盘，也不会被状态轮询清掉预览。若同一配置的 workspace 信任已经存在，显式选择 workspace 会采用该行而不递增其 revision，避免无故使其他会话重新确认。session scope 的 `trustRevision` 是实例内计数，不是工作区 SQLite revision，两者不做数值比较。策略文件内容/身份变化仍立即使该激活失效。会话作用域不改变策略文件本身仍是工作区共享文件这一事实。
+- 会话作用域处于活跃状态时再次请求变更会给出新的挑战，让人类重新确认或升级为工作区信任；预览和取消保留原有 session 信任，不会静默写入磁盘，也不会被状态轮询清掉预览。若同一配置的 workspace 信任已经存在，或同一配置的 workspace 信任在等待确认期间由其他会话建立，显式选择 workspace 会采用该现行信任而不递增其 revision，避免无故使其他会话重新确认。session scope 的 `trustRevision` 是实例内计数，不是工作区 SQLite revision，两者不做数值比较。策略文件内容/身份变化仍立即使该激活失效。会话作用域不改变策略文件本身仍是工作区共享文件这一事实。
 - `/dsh-session-guard/commit` 的启用/重新加载必须带 `scope=session|workspace`；缺失或无关值返回 `invalid`，取消操作不需要 scope。`/dsh-session-guard/details` 返回当前 `scope`。
 - 面板在确认预览中显示“仅本会话”与“保存到工作区”两个按钮和范围说明；受信任状态显示当前信任范围。共享工作区范围警告仍保留，用于说明保存策略文件会影响本工作区。
-- 验证：`npm run p1:unit` 新增会话作用域不写信任表、同一用户/工作区/会话的另一激活不继承、只有显式 `workspace` 才持久化；`npm run p4:unit` 验证缺 scope 的 commit 被拒绝并核对传给 activation 的 scope；`npm run p1:ordinary`（**68 项**）真实 Firefox 首次以“仅本会话”信任，验证 Trusted 后更改权限的预览在 1.5s 轮询后仍保留、取消保留 session 信任、显式晋升到 workspace，再在保存策略后以“保存到工作区”重新确认；`npm run p4:workspace:p0` 真实宿主验证同 root 第二会话不继承第一会话的 session-scope 信任，显式 workspace 确认后才共享；P2 service 26 项、P2 gate 31 项和 P5 managed 回归通过。
+- 验证：`npm run p1:unit`（5 项）覆盖会话作用域不写信任表、同一用户/工作区/会话的另一激活不继承、只有显式 `workspace` 才持久化、预览/取消保留 live session、显式晋升采用已现行 workspace 行及等待期间竞态采用；`npm run p4:unit` 验证缺 scope 的 commit 被拒绝并核对传给 activation 的 scope；`npm run p1:ordinary`（**68 项**）真实 Firefox 首次以“仅本会话”信任，验证 Trusted 后更改权限的预览在 1.5s 轮询后仍保留、取消保留 session 信任、显式晋升到 workspace，再在保存策略后以“保存到工作区”重新确认；`npm run p4:workspace:p0` 真实宿主验证同 root 第二会话不继承第一会话的 session-scope 信任，显式 workspace 确认后才共享；P2 service 26 项、P2 gate 31 项和 P5 managed 回归通过。
 - **仍有残余**：H5（Officer `officerAsk` 仍是静态 profile 配置，未迁入策略/信任预览，读取范围未按 effect 缩小）；H3 自动 ask 真实撤权/父 dispose 负例、设置持久化/队列、跨进程写锁/TOCTOU 硬化、双面板一致性、最终完整 P4 独立审查。不能据此宣称 P4 完整完成。
 
 ## P4b 策略读取、候选预检与 CAS 保存（进行中）
@@ -44,7 +44,7 @@ F4/F6 补测（2026-12-30）：`tests/p4/routes.test.mjs` 已覆盖 fake-host �
 - 产品面板编辑 UI 同时注册在既有 `conversation.input.dock` 和右侧栏：
   - 受信/暂停/待确认等可见状态提供「编辑权限策略」；读取 `/policy` 后显示 textarea，文件缺失时载入最小权限模板并支持从面板创建初始策略；`/policy` 同时返回同 workspace 的 Guard 会话列表，编辑器显示共享工作区信任范围警告与受影响会话 ID；
   - 「预览更改」调用 `/policy-candidate`，在编辑器内展示候选生效权限和逐行 raw YAML diff；任何编辑会清除旧 challenge；
-  - 「保存策略」在受信点击 handler 内直接把 challenge 提交到隐藏 iframe（navigation/用户手势），不做异步后再 submit；普通 fetch 保存会被拒；保存成功后界面回到待确认，不自动信任，用户需再次 Review/Reload 并确认；
+  - 「保存策略」在受信点击 handler 内直接把 challenge 提交到隐藏 iframe（navigation/用户手势），不做异步后再 submit；普通 fetch 保存会被拒；保存不会自动信任，配置或来源实际变化时界面回到待确认，用户需再次 Review/Reload 并确认（同内容且来源未变时既有信任可保留）；
   - 保存失败（stale/invalid/unavailable）显示提示，stale 关闭编辑器，用户必须重新加载/预览；
   - 取消编辑不保存；页面 error / busy 状态与 aria-busy 更新；缺少 userActivation 时给出提示而不是静默失败；隐藏 iframe 导航有 15s 超时复位；保存 saved/stale 清空旧 details；异步 policy/candidate 读回带 sessionRef 防跨会话串写。
 ### 自动 Ask → Officer

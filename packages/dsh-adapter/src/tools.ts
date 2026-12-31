@@ -205,7 +205,6 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       })
       return { kind: 'ask', need: Object.freeze({ summary, reason, details: JSON.stringify({ summary, policy: 'external-tool ask' }), displayReason, effects: Object.freeze(['external']) }) }
     }
-    if (exec.host) return undefined
     const snapshot = lease.binding.approvalSnapshot
     if (snapshot === undefined) return undefined
     const tool = snapshot.tools.find(item => item.capability.key.name === exec.name)
@@ -535,6 +534,9 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       : Buffer.from(rawDescription, 'utf8').subarray(0, 16 * 1024 - 3).toString('utf8') + '...'
     const definition = Object.freeze({
       name: 'skill',
+      // The Guard skill tool reads local workspace files itself; it must not be
+      // wrapped as a host-bound copy by DSH's tool-exec-host switch style.
+      host: 'independent',
       description,
       parameters: {
         type: 'object', additionalProperties: false, required: ['name'],

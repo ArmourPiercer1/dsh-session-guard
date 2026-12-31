@@ -7,6 +7,7 @@
 - **external allow/ask**：即使策略显式 allow，非本地 host 的绑定外部工具也拒绝；ask 模式在出卡前拒绝。绑定测试工具通过公开 `ToolDefinition.host='bound'` + `resolveHost` 跟随 `workingDirectory.host(session)`，证明错误来自 Guard 而不是 host 不可用或 unknown tool。
 - **工作区技能**：非本地 host 上已激活的 ask-mode 技能调用在出卡前拒绝（`guard skills require a local execution host`）；新激活不会变成 trusted，也不会注册 Guard `skill` 工具。
 - **native/external under real tool-exec-host**：用真实 DSH `dsh-exec-host` + `dsh-tool-exec-host`（switch style，`allowHostSwitch:false`）在 Guard 之前装载；选中非本地 host 后 `read` 与 bind 的 allow external 都得到同一 Guard 拒绝，且不返回本地 `allowed/data.txt` 或不执行外工具；本地对照成功。
+- **managed collaboration**：Guard 的受管协作工具早退路径也拒绝 host-target 调用（`LOCAL_HOST_ONLY`），不因协作工具身份绕过本规则。
 - **本地行为不变**：本地 `host_probe` allow、`host_probe_ask` ask 与技能 allow 均成功；ask 仍走真实审批桩且仅本地调用产生。
 
 ## 验证

@@ -450,7 +450,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       if (!present(agent)) return DENIED
       if (managed !== undefined) {
         const collaboration = collaborationFor(agent)
-        if (collaboration.get(exec.name) === exec.definition) return undefined
+        if (collaboration.get(exec.name) === exec.definition) return exec.host ? LOCAL_HOST_ONLY : undefined
       }
       const webName = isWebName(exec.name) ? exec.name : undefined, lease = leases.get(agent)
       if (lease) {

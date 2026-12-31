@@ -56,3 +56,9 @@ env -i PATH="$PATH" HOME="$run/isolation-home" DSH_HOME="$run/isolation-dsh-home
 mkdir -p "$run/reconnect-home" "$run/reconnect-dsh-home"
 env -i PATH="$PATH" HOME="$run/reconnect-home" DSH_HOME="$run/reconnect-dsh-home" DSH_PACKAGE_ROOT="$host" \
   DSH_TELEMETRY_DISABLED=1 TZ=UTC LANG=C.UTF-8 node "$repo/tests/p6/reconnect.mjs"
+mkdir -p "$run/exec-host-home" "$run/exec-host-dsh-home"
+env -i PATH="$PATH" HOME="$run/exec-host-home" DSH_HOME="$run/exec-host-dsh-home" DSH_PACKAGE_ROOT="$host" \
+  DSH_TELEMETRY_DISABLED=1 TZ=UTC LANG=C.UTF-8 node "$repo/tests/p6/exec-host.mjs"
+mkdir -p "$run/native-exec-host-home" "$run/native-exec-host-dsh-home"
+env -i PATH="$PATH" HOME="$run/native-exec-host-home" DSH_HOME="$run/native-exec-host-dsh-home" DSH_PACKAGE_ROOT="$host" \
+  DSH_TELEMETRY_DISABLED=1 TZ=UTC LANG=C.UTF-8 node "$repo/tests/p6/native-exec-host.mjs"

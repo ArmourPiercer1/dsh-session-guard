@@ -21,6 +21,7 @@ import { approvalEffectsFor, approvalSummaryFor } from './approval-input.ts'
 type NativeName = ProgramName | Mutation
 const READ = 'read', WEB = 'web'
 const APPROVAL_WINDOW_MS = 120_000
+const LOCAL_HOST_ONLY = 'guard requires a local execution host'
 const APPROVAL_EXECUTION_WINDOW_MS = 30 * 60_000
 
 export type Reader = {
@@ -174,6 +175,12 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     return (rules.read?.ask?.length ?? 0) > 0 || (rules.write?.ask?.length ?? 0) > 0 || rules.execute === 'ask' || rules.web === 'ask'
   }
   function approvalRequirement(lease: Lease, exec: Execution): ApprovalRequirement | undefined {
+    // Every Guard-managed call is local-only. A non-local target host cannot be
+    // constrained by the local lease, so refuse it before any ask or human card.
+    if (exec.host) return { kind: 'deny', reason: LOCAL_HOST_ONLY }
+    if (exec.name === 'skill' && lease.skill !== undefined &&
+      workingDirectoryOf(ctx)?.host?.(exec.agent.session) !== undefined)
+      return { kind: 'deny', reason: 'guard skills require a local execution host' }
     if (lease.skill !== undefined && exec.name === 'skill' && exec.definition === lease.skill.definition) {
       const name = skillNameOf(exec)
       const mode = skillModeOf(lease.binding, name)
@@ -198,7 +205,6 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       })
       return { kind: 'ask', need: Object.freeze({ summary, reason, details: JSON.stringify({ summary, policy: 'external-tool ask' }), displayReason, effects: Object.freeze(['external']) }) }
     }
-    if (exec.host) return undefined
     const snapshot = lease.binding.approvalSnapshot
     if (snapshot === undefined) return undefined
     const tool = snapshot.tools.find(item => item.capability.key.name === exec.name)
@@ -443,7 +449,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       if (!present(agent)) return DENIED
       if (managed !== undefined) {
         const collaboration = collaborationFor(agent)
-        if (collaboration.get(exec.name) === exec.definition) return undefined
+        if (collaboration.get(exec.name) === exec.definition) return exec.host ? LOCAL_HOST_ONLY : undefined
       }
       const webName = isWebName(exec.name) ? exec.name : undefined, lease = leases.get(agent)
       if (lease) {
@@ -528,6 +534,9 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       : Buffer.from(rawDescription, 'utf8').subarray(0, 16 * 1024 - 3).toString('utf8') + '...'
     const definition = Object.freeze({
       name: 'skill',
+      // The Guard skill tool reads local workspace files itself; it must not be
+      // wrapped as a host-bound copy by DSH's tool-exec-host switch style.
+      host: 'independent',
       description,
       parameters: {
         type: 'object', additionalProperties: false, required: ['name'],

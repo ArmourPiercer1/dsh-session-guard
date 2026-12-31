@@ -102,6 +102,11 @@ export async function mountHost(world, preset, options = {}) {
     ctx.provide('approval', { request: async () => 'unavailable', overrideOf: () => undefined })
     ctx.provide('subagents', { startActivation: async () => { throw new Error('POC subagents unavailable') } })
     await kit.mountAgentLoopTestHarness(ctx)
+    if (options.toolExecHost) {
+      const execHost = load('@deepseek-ai/dsh-exec-host')
+      await ctx.plugin(execHost.default ?? execHost)
+      await ctx.plugin(load('@deepseek-ai/dsh-tool-exec-host'), { style: 'switch', allowHostSwitch: false })
+    }
     if (options.skills) { await ctx.plugin(load('@deepseek-ai/dsh-skill').default ?? load('@deepseek-ai/dsh-skill')); if (ctx.get('skills') === undefined) throw new Error('skill registry missing after mount') }
     await ctx.plugin(presetRequire('@deepseek-ai/dsh-agent-preset-registry').default, { default: preset })
     const workspace = createRequire(load.resolve('@deepseek-ai/dsh-agent'))('@deepseek-ai/dsh-workspace')

@@ -36,7 +36,8 @@
     "p4:workspace:p0": "bash tests/p4/workspace-revoke-p0.sh",
     "p4:unit": "node --test tests/p4/routes.test.mjs",
     "p6:approval-card": "node tests/p6/approval-card.mjs",
-    "p6:schema-size": "node tests/p6/schema-size.mjs"
+    "p6:schema-size": "node tests/p6/schema-size.mjs",
+    "p6:release-lifecycle": "node tests/p6/release-lifecycle.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-home-paths": "0.3.0-rc.1",

@@ -42,7 +42,7 @@ externalTools:
 
 - 工作区技能已由 [skills.md](skills.md) 独立接入；本外部工具段仍不包含技能，`skill` 名称保留给 Guard 自有技能工具。
 - ask 频率限制、按 server/工具的秒级限流、120 秒超时/Officer 同卡并存、更细的外部工具效果展示与远程 session-expiry replay；外部工具总数/每 MCP server 上限已实现并有单元断言。
-- `exec.host` 目标宿主调用的完整 Guard 语义、更细的外部工具效果展示、MCP 重连失败/重连耗尽与工具列表动态变化的完整订阅语义；成功重连与 re-pin 的最小用例见 [reconnect.md](reconnect.md)。
+- 更细的外部工具效果展示、MCP 重连失败/重连耗尽与工具列表动态变化的完整订阅语义；成功重连与 re-pin 的最小用例见 [reconnect.md](reconnect.md)。非本地执行主机的 external allow/ask 均由 [exec-host.md](exec-host.md) 的 fail-closed 规则拒绝。
 - 受管 Team 预设的外部工具能力；该预设暂时拒绝 `externalTools`。
 
 ## 设计裁决（2026-12-31）

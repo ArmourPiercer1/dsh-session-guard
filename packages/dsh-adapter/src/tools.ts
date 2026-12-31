@@ -21,6 +21,7 @@ import { approvalEffectsFor, approvalSummaryFor } from './approval-input.ts'
 type NativeName = ProgramName | Mutation
 const READ = 'read', WEB = 'web'
 const APPROVAL_WINDOW_MS = 120_000
+const LOCAL_HOST_ONLY = 'guard requires a local execution host'
 const APPROVAL_EXECUTION_WINDOW_MS = 30 * 60_000
 
 export type Reader = {
@@ -174,6 +175,12 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     return (rules.read?.ask?.length ?? 0) > 0 || (rules.write?.ask?.length ?? 0) > 0 || rules.execute === 'ask' || rules.web === 'ask'
   }
   function approvalRequirement(lease: Lease, exec: Execution): ApprovalRequirement | undefined {
+    // Every Guard-managed call is local-only. A non-local target host cannot be
+    // constrained by the local lease, so refuse it before any ask or human card.
+    if (exec.host) return { kind: 'deny', reason: LOCAL_HOST_ONLY }
+    if (exec.name === 'skill' && lease.skill !== undefined &&
+      workingDirectoryOf(ctx)?.host?.(exec.agent.session) !== undefined)
+      return { kind: 'deny', reason: 'guard skills require a local execution host' }
     if (lease.skill !== undefined && exec.name === 'skill' && exec.definition === lease.skill.definition) {
       const name = skillNameOf(exec)
       const mode = skillModeOf(lease.binding, name)

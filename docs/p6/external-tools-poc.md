@@ -24,7 +24,7 @@
 
 ## PoC 未覆盖 / 需要产品 PoC 再查
 
-- `exec.host`（目标宿主调用）是否让当前 Guard 的 pre-execute 跳过；M2。
+- `exec.host`（目标宿主调用）是否让当前 Guard 的 pre-execute 跳过；M2。**产品已选定 local-only：非本地 host 对 external/native/skill 均 fail-closed，见 [exec-host.md](exec-host.md)。**
 - external/MCP 调用时真实 `tools/pre-execute` 触发与 ask 卡片（当前 `trust()` 只在 Guard 允许的工具上工作）；需要产品级 external ask 测试。
 - Skill 目录是否会随 `skill` 工具可见性在真实模型请求中消失/出现；本 PoC 只验证服务目录和工具注册。
 - MCP 重连/定义摘要变化/服务崩溃恢复；本 PoC 只覆盖启动失败和晚挂载。

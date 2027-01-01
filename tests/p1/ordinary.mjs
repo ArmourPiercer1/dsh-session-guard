@@ -96,6 +96,7 @@ officerAsk:
   const patch = join(EVIDENCE, 'p1.patch.yml')
   const observerLog = join(EVIDENCE, 'observer.jsonl')
   const answererLog = join(EVIDENCE, 'answerer.jsonl')
+  const modelLog = join(EVIDENCE, 'model.jsonl')
   const answerModePath = join(EVIDENCE, 'answer-mode.txt')
   writeFileSync(answerModePath, 'pass\n')
   const observerPlugin = pathToFileURL(join(process.cwd(), 'tests', 'p1', 'plugins', 'guard-observer.mjs')).href
@@ -179,7 +180,7 @@ officerAsk:
   const pid = process.pid
   void pid
   const port = await leasePort()
-  web = await startWeb({ world, patchPath: patch, evidenceDir: EVIDENCE, label: 'p1', scriptPath: script, modelLog: join(EVIDENCE, 'model.jsonl'), port })
+  web = await startWeb({ world, patchPath: patch, evidenceDir: EVIDENCE, label: 'p1', scriptPath: script, modelLog, port })
   launchToken = new URL(web.launchUrl).searchParams.get('token') ?? ''
   browser = await launchFirefox(join(EVIDENCE, 'browser-home'))
   const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } })
@@ -205,19 +206,69 @@ officerAsk:
     await composer.fill(text)
     await page.getByRole('button', { name: /Send message/i }).first().click()
   }
+  const parseGuardBody = entry => { try { return JSON.parse(entry.body) } catch { return undefined } }
+  const guardReply = predicate => guardResponses.map(parseGuardBody).find(body => body !== undefined && predicate(body))
+  const startupSessions = () => readJsonl(observerLog).filter(entry => entry.event === 'agent-created' && entry.source === 'startup' && (entry.origin ?? null) === null)
+  async function sessionDiagnostics(sessionId) {
+    const requests = readJsonl(modelLog).filter(entry => entry.type === 'request')
+    const sessionEvents = readJsonl(observerLog).filter(entry => entry.event === 'agent-created' || entry.event === 'preset-selected')
+    const replies = guardResponses.map(parseGuardBody).filter(body => body !== undefined)
+    return JSON.stringify({
+      url: page.url(),
+      sessionId,
+      composer: await page.locator('[contenteditable="true"]').first().textContent({ timeout: 1000 }).catch(() => ''),
+      requests: requests.filter(entry => sessionId === undefined || entry.sessionId === sessionId).slice(-6).map(entry => ({ sessionId: entry.sessionId, rule: entry.rule, purpose: entry.purpose, tools: entry.toolNames })),
+      sessions: sessionEvents.slice(-8).map(entry => ({ at: entry.at, event: entry.event, sessionId: entry.sessionId, selection: entry.selection, composedPreset: entry.composedPreset, origin: entry.origin ?? null })),
+      guard: replies.filter(body => sessionId === undefined || body.id === sessionId).slice(-8).map(body => ({ id: body.id, state: body.state, outcome: body.outcome, scope: body.scope, fallback: body.fallback, reason: body.reason })),
+    })
+  }
+  async function waitUntil(label, probe, timeout = 20_000) {
+    const deadline = Date.now() + timeout
+    for (;;) {
+      const value = probe()
+      if (value !== undefined && value !== null && value !== false) return value
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for ${label}\n${await sessionDiagnostics()}`)
+      await wait(100)
+    }
+  }
+  async function waitForReply(text, sessionId) {
+    try { await page.getByText(text, { exact: true }).first().waitFor({ state: 'visible', timeout: 30_000 }) }
+    catch (error) { throw new Error(`reply ${JSON.stringify(text)} did not appear for session ${sessionId}: ${error?.message ?? String(error)}\n${await sessionDiagnostics(sessionId)}`) }
+  }
   async function selectGuardPreset() {
     const presetButton = page.getByRole('button', { name: /Standard mode|受限会话/i }).first()
     await presetButton.waitFor({ state: 'visible', timeout: 10_000 })
     await presetButton.click(); await wait(250)
     const guardOption = page.getByText('受限会话', { exact: true }).first()
     await guardOption.waitFor({ state: 'visible', timeout: 5_000 })
-    await guardOption.click(); await wait(500)
+    await guardOption.click()
   }
-  async function newGuardSession(promptText) {
+  async function newGuardSession(promptText, expectedGuard = 'readonly') {
+    const prior = new Set(startupSessions().map(entry => entry.sessionId))
     await page.getByRole('button', { name: /New session/i }).first().click()
-    await wait(700)
+    // The host creates a session asynchronously and the client may still show
+    // the previous conversation. Wait for the new host session and for its
+    // Guard panel to poll that exact session id before touching the preset
+    // picker or composer; fixed sleeps let a prompt be dropped during the
+    // remount or land in the old session.
+    const created = await waitUntil('new session creation', () => startupSessions().find(entry => !prior.has(entry.sessionId)))
+    const sessionId = created.sessionId
+    await waitUntil(`Guard panel for new session ${sessionId}`, () => guardReply(body => body.id === sessionId && typeof body.state === 'string'))
     await selectGuardPreset()
+    await waitUntil(`Guard preset selection for ${sessionId}`, () => readJsonl(observerLog).find(entry => entry.event === 'preset-selected' && entry.sessionId === sessionId && entry.selection === 'dsh-guard-v040'))
+    if (expectedGuard === 'readonly') {
+      // The read-only fallback starts from the panel status poll. Wait for the
+      // real details reply (not a timer) before sending the prompt so the
+      // turn cannot race Guard activation and lose its model request.
+      await waitUntil(`read-only Guard fallback for ${sessionId}`, () => guardReply(body => body.id === sessionId && body.outcome === 'details' && body.scope === 'readonly'))
+    } else if (expectedGuard === 'review') {
+      await waitUntil(`Guard review state for ${sessionId}`, () => guardReply(body => body.id === sessionId && body.state === 'needs-review'))
+    } else {
+      throw new Error(`unknown expected Guard state: ${expectedGuard}`)
+    }
     await sendPrompt(promptText)
+    await waitUntil(`model request for new session ${sessionId}`, () => readJsonl(modelLog).find(entry => entry.type === 'request' && entry.sessionId === sessionId))
+    return sessionId
   }
   const savePolicy = async ({ id, challenge }) => {
     const token = Math.random().toString(36).slice(2)
@@ -562,8 +613,8 @@ officerAsk:
   mkdirSync(controlDir, { mode: 0o700 })
   writeFileSync(policyFile, policyBeforeCandidate, { mode: 0o600 })
   writeFileSync(strictFile, policyBeforeCandidate, { mode: 0o600 })
-  await newGuardSession('P1-STARTUP-MULTIPLE')
-  await page.getByText('P1 startup multiple acknowledged', { exact: true }).first().waitFor({ state: 'visible', timeout: 30_000 })
+  const multipleSession = await newGuardSession('P1-STARTUP-MULTIPLE')
+  await waitForReply('P1 startup multiple acknowledged', multipleSession)
   const readOnlyMultiple = page.getByText(/^(Read-only|仅可查看)$/).first()
   await readOnlyMultiple.waitFor({ state: 'visible', timeout: 12_000 })
   check('p1-policy-startup-multiple-fallback', await readOnlyMultiple.isVisible(), 'a fresh session with multiple policy files starts read-only')
@@ -595,18 +646,23 @@ officerAsk:
   // A fresh session with no policy must start read-only, prompt for configuration and expose only read.
   rmSync(controlDir, { recursive: true, force: true })
   const missingObserverStart = readJsonl(observerLog).length
-  await newGuardSession('P1-FALLBACK-READ')
-  await page.getByText('P1 fallback acknowledged', { exact: true }).first().waitFor({ state: 'visible', timeout: 30_000 })
+  const multipleRequestsBeforeFallback = readJsonl(modelLog).filter(entry => entry.type === 'request' && entry.sessionId === multipleSession).length
+  const fallbackSession = await newGuardSession('P1-FALLBACK-READ')
+  await waitForReply('P1 fallback acknowledged', fallbackSession)
   const readOnlyMissing = page.getByText(/^(Read-only|仅可查看)$/).first()
   await readOnlyMissing.waitFor({ state: 'visible', timeout: 12_000 })
   check('p1-policy-fallback-readonly', await readOnlyMissing.isVisible(), 'a fresh session without .dsh-guard starts read-only')
   const fallbackPrompt = page.getByText(/No permission policy file was found|未找到.*权限配置文件/i).first()
   await fallbackPrompt.waitFor({ state: 'visible', timeout: 10_000 })
   check('p1-policy-fallback-prompt', await fallbackPrompt.isVisible(), 'missing policy shows a right-side configuration prompt')
-  const fallbackRequest = readJsonl(join(EVIDENCE, 'model.jsonl')).filter(entry => entry.type === 'request').at(-1)
+  const fallbackRequest = readJsonl(modelLog).filter(entry => entry.type === 'request').at(-1)
   check('p1-policy-fallback-tools-readonly', Array.isArray(fallbackRequest?.toolNames) && fallbackRequest.toolNames.length === 1 && fallbackRequest.toolNames[0] === 'read', JSON.stringify(fallbackRequest?.toolNames))
   const fallbackRead = readJsonl(observerLog).slice(missingObserverStart).find(entry => entry.event === 'tool-result' && entry.sessionId === fallbackRequest?.sessionId && entry.tool === 'read' && entry.isError === false && entry.text.includes('P1_ALLOWED_LINE'))
   check('p1-policy-fallback-read-works', fallbackRead !== undefined, JSON.stringify(fallbackRead))
+  const fallbackRequests = readJsonl(modelLog).filter(entry => entry.type === 'request' && entry.sessionId === fallbackSession)
+  const multipleRequestsAfterFallback = readJsonl(modelLog).filter(entry => entry.type === 'request' && entry.sessionId === multipleSession).length
+  check('p1-fallback-prompt-targets-new-session', fallbackRequests.length >= 2 && multipleRequestsAfterFallback === multipleRequestsBeforeFallback,
+    JSON.stringify({ fallbackSession, fallbackRules: fallbackRequests.map(entry => entry.rule), multipleSession, multipleRequestsBeforeFallback, multipleRequestsAfterFallback }))
   await page.getByRole('button', { name: /Edit policy|编辑权限策略/i }).first().click()
   const createEditor = page.locator('textarea').first()
   await createEditor.waitFor({ state: 'visible', timeout: 10_000 })

@@ -144,6 +144,7 @@ skills:
   writeFileSync(script, JSON.stringify({
     contextWindow: 100000,
     rules: [
+      { contains: 'P6-CARD-TIMEOUT', responses: [{ tool: 'card_ask', args: { marker: 'EXT_TIMEOUT' } }, { text: 'p6 card timeout done' }] },
       { contains: 'P6-CARD-MCP-LABEL', responses: [{ tool: 'mcp__card0__label', args: {} }, { text: 'p6 card mcp label done' }] },
       { contains: 'P6-CARD-MCP-REJECT', responses: [{ tool: 'mcp__card0__echo', args: { text: 'mcp-reject' } }, { text: 'p6 card mcp reject done' }] },
       { contains: 'P6-CARD-MCP-ALLOW', responses: [{ tool: 'mcp__card0__echo', args: { text: 'mcp-allow' } }, { text: 'p6 card mcp allow done' }] },
@@ -321,6 +322,19 @@ skills:
   check('p6-card-mcp-label-no-card', await page.locator('[data-approval-key]:visible').count() === 0)
   check('p6-card-mcp-label-no-approval', logLines(answererLog).filter(entry => entry.event === 'request').length === approvalBeforeLabel)
   check('p6-card-mcp-label-executes', logLines(mcpCallLog).some(entry => entry.event === 'call' && entry.label === 'card0' && entry.name === 'label'), JSON.stringify(logLines(mcpCallLog).slice(-2)))
+
+  // A human card left untouched must expire after the Guard approval window:
+  // the tool does not execute and the model receives a failure.
+  const timeoutStarted = Date.now()
+  await send('P6-CARD-TIMEOUT')
+  const timeoutCard = await nextCard()
+  check('p6-card-timeout-card-shown', /EXT_TIMEOUT/.test(timeoutCard.text), timeoutCard.text)
+  await page.getByText('p6 card timeout done', { exact: true }).waitFor({ state: 'visible', timeout: 180_000 })
+  const timeoutElapsed = Date.now() - timeoutStarted
+  check('p6-card-timeout-window', timeoutElapsed >= 115_000 && timeoutElapsed <= 160_000, String(timeoutElapsed))
+  check('p6-card-timeout-no-execution', !logLines(markerLog).some(entry => entry.event === 'execute' && entry.marker === 'EXT_TIMEOUT'))
+  await wait(300)
+  check('p6-card-timeout-card-dismissed', await page.locator('[data-approval-key]:visible').count() === 0)
 
   const requests = logLines(answererLog).filter(entry => entry.event === 'request')
   const externalRequest = requests.find(entry => entry.tool === 'card_ask' && entry.mode === 'pass')

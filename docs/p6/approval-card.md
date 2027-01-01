@@ -11,7 +11,7 @@
 - 工作区 `.dsh/skills/card-skill` 与 `card-skill-deny` 的正文为测试标记；`card_ask` 类工具在批准后把 marker 写入测试日志，用来证明审批前未执行。
 - Web profile 挂测试用卡片/观察插件、P0 脚本模型、P2 审批回答者（mode=pass 时让真实 Web 卡片接手）和 `p6-mcp-mount`（真实 stdio MCP，reconnect=false）；MCP 服务日志记录 initialize/list/call。
 
-## 50 项断言
+## 54 项断言
 
 - 真实 Guard UI 的“受限会话/Review permissions/Save to workspace and enable”确认成功后，审批卡出现。
 - 外部工具卡显示工具名 `card_ask` 与 marker；**点击前**工具日志无 `EXT_ALLOW` 执行记录；点击 `Allow once` 后执行并记录。
@@ -27,10 +27,11 @@
 - 外部审批请求日志的 `reason` 含 `external tool card_ask`、`displayReason.en` 含 `not effect-analyzed`；卡文本同时断言工具名、参数与“外部工具/不分析”语义。
 - 成功决策后旧卡不可见；下一张卡使用新的 `data-approval-key`。
 - 审批请求日志到达外部工具与技能，并记录 pass/cancel/unavailable 模式；Web 退出零码、清理 world、启动 token 不出现在全部证据文本文件（`.log/.json/.txt/.yml` 等）。
+- 不点击的人审批卡等待约 120 秒后过期（实测 120,685 ms），模型收到失败文本，被请求工具不执行且卡片从界面消失；这不替代 Officer 与审批卡并存的既有 P1 真实宿主用例。
 
 ## 边界
 
-- 这是外部工具、工作区技能与 MCP ask 的真实卡闭环；120 秒 Guard 超时、Officer 建议与卡片并存仍未覆盖。宿主侧模型 payload 已在 [schema-size.md](schema-size.md) 单独测量；真实 provider 的 schema/tokenization 仍是发布门禁。
+- 这是外部工具、工作区技能与 MCP ask 的真实卡闭环，并覆盖 Guard 120 秒未回答超时；Officer 建议与审批卡并存的真实宿主用例由 P1 的自动 ask 路径覆盖。宿主侧模型 payload 已在 [schema-size.md](schema-size.md) 单独测量；真实 provider 的 schema/tokenization 仍是发布门禁。
 - 真实卡只有 `Allow once`/`Reject`；本测试不写“点击 Cancel”的假用例；取消以宿主 abort/回答者模式验证。
 - 本测试复制了 P2 gate 的 Web/Firefox 装配；尚未抽出共享 `ordinary-web` helper，属于测试维护性债务。
 - 安全文本展示只有控制/格式字符转义与截断，不承诺脱敏密钥或 PII。

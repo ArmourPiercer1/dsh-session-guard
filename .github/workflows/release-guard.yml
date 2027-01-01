@@ -1,0 +1,37 @@
+name: Guard release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+      - name: Verify annotated tag on main
+        run: |
+          test "$(git cat-file -t "$GITHUB_REF_NAME")" = "tag"
+          git fetch origin main --depth=1
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - run: node scripts/release.mjs --tag "$GITHUB_REF_NAME"
+      - run: (cd dist/release && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dsh-session-guard-${{ github.ref_name }}
+          path: dist/release/*
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/release/* \
+            --title "DSH Session Guard $GITHUB_REF_NAME" \
+            --notes-file "docs/releases/${GITHUB_REF_NAME}.md"

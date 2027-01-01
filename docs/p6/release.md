@@ -1,38 +1,38 @@
-# P6 独立发布范围与门禁
+# P6 独立发布范围与状态
 
-2027-01-01。用户已决定：Guard 独立发布从 **v0.1.0** 开始；**暂不添加许可证（保留所有权利）**；不再等待 Team 侧，按 Guard 独立发布推进，Team 侧配合另行开 issue/draft PR。当前状态：**尚未打 Guard 标签、尚无 SHA256SUMS/Release、无标签 CI**。
+2027-01-01。用户决定：Guard 独立发布从 **v0.1.0** 开始（本地试用）；**v0.1.1** 为 Team 兼容正式版，目标 2027-01-02 10:00 (UTC+8)；许可证**不添加**（保留所有权利）。Team v0.4.1 完成 Guard 组件拆分后，通过公开 `sessionGuard` 服务消费 Guard，并按 Guard Release tarball 固定安装包；Team 侧配合见 dsh-agent-team issue #1096。Guard 不等待 Team 才发布，双方并行验收。
 
-## 发布身份（已决定）
+## 版本与安装路径
 
-- 版本 `0.1.0`，注释标签 `v0.1.0`（Guard 独立仓库；与 Team 仓的标签命名分离）。当前包版本仍是工程版本，发布前升级到 `0.1.0`。
-- 许可证：按用户决定**暂不添加许可证**，法律状态为保留所有权利；仓库不新增 LICENSE，也不在包元数据声称开放许可。
-- 发布安装路径：以 GitHub Release 附件 `dsh-session-guard-0.5.0.tgz` + `SHA256SUMS` 为准。当前仓库不提交 `dist`，因此不推荐/不支持 `github:...#tag&path:` 形式的 git 安装；若需要，必须在发布提交中固定 dist 并增加 CI 校验。
+- v0.1.0：本地试用版，已发布 Release 附件。其标签 CI 因带注释标签祖先检查缺陷失败；该部署缺陷在 v0.1.1 修复。
+- v0.1.1：当前发布版本，标签 `v0.1.1`，GitHub Release 附件：
+  - `dsh-session-guard-0.1.1.tgz`
+  - `SHA256SUMS`
+  - `release.json`
+- 安装：`dsh plugin --profile web add --offline --ignore-scripts ./dsh-session-guard-0.1.1.tgz`。Team v0.4.1 的依赖方式为 Release tarball URL；**不采用 git tag + path**（Team issue #1096 已确认）。
+- 插件 id/入口：`dsh-session-guard`；`sessionGuard` protocol major 1 / minor 2，features 包含 managed-session、managed-collaboration、managed-resource-separation、managed-collaboration-release。Team v0.4.1 不要求修改协议。
 
 ## 支持范围
 
-- 普通受限 Guard 会话；本地执行主机；本地 stdio MCP；显式 `externalTools`/`skills` 策略；真实宿主审批卡与包级安装生命周期。
-- 受管 Team（P5.2）不在本次 Guard 独立发布范围；Team 开发侧计划在完成 Guard 组件拆分后发布 v0.4.1，双仓配合项开 issue/draft PR 跟踪，不阻塞 Guard 本地范围发布。
-- 远程 MCP Streamable HTTP、远程执行主机/SSH、真实模型 provider schema/tokenization 未验证。远程 MCP session-expiry 重放只能在支持说明中排除或标实验性；当前 Guard 对非本地执行主机 fail-closed。
-- Officer 自动 ask 配置已迁入工作区策略并由预览/信任约束（P4 H5 已关闭），但仍只是建议性审查，不得宣称安全自动审批；非默认，未配置不自动委托，旧 profile 设置 fail-closed。
-- 已实现每 session+tool 每 60 秒 10 次的 ask 频率限制；无自动批准，仍由人类卡片授权。120 秒超时与 Officer 卡并存的端到端证据仍缺；发布说明不得写成已验证。
+- 普通受限 Guard 会话；本地执行主机；本地 stdio MCP；显式 externalTools/skills；真实宿主审批卡；主安装/重启/卸载/重装。
+- Team v0.4.1 兼容：Guard 作为可选伴随插件，Team 未装 Guard 保持原生 Team，受管模式要求兼容 Guard；Team 侧双装、顺序、卸载和受管恢复由 Team v0.4.1 验收。
+- 远程 MCP Streamable HTTP、远程执行主机/SSH 不在支持范围；远程 MCP session-expiry 重放风险通过明确范围排除。
+- 真实模型 provider schema/tokenization 未验证；当前只验证宿主侧 payload。无凭据约束下不伪造真实 provider 验收。
+- 自动 Officer 配置已迁入工作区策略/信任预览并由策略读取范围约束；Officer 始终只给建议。旧 profile `officerAsk` 已 fail-closed。
+- 审批频控已实现（每 session+tool/60s 最多 10 次，超出 fail-closed）；这不是通用审批队列。
 
-## 发布前必须解决的工程项
+## 发布验收清单
 
-- [ ] 用户确定版本、许可证、支持范围与是否允许推送新标签/创建 Release。
-- [ ] `scripts/release.mjs`：干净树、HEAD==标签、标签与包版本一致、确定性构建、`dsh-session-guard-0.5.0.tgz`、`SHA256SUMS`、提交/DSH lock/Node/原生构建来源记录。
-- [ ] 包元数据（license、os/cpu 等，按用户决定）。
-- [ ] 真实包矩阵：仅 Guard、仅 Team v0.4.0、两种安装顺序、重启、包级卸载、旧版升级/回退、受管 Team 恢复；至少 Guard-only 已由 `tests/p6/release-lifecycle.mjs` 覆盖，其他待补。
-- [ ] 标签 CI（仅 `guard-v*`，不响应 Team 的 `v*`）：校验注释标签、主线提交、版本、干净构建、sha256 校验、发布产物。
-- [ ] 发布轮：main CI 全绿、创建并推送新注释标签（不移动旧标签）、跟进标签 CI、下载附件、`sha256sum -c`、对发布附件重跑安装/重启/卸载矩阵、记录 HANDOFF。
-
-## 当前已验证
-
-- `tests/p6/release-lifecycle.mjs`：真实 CLI 安装、Web 重启、`plugin remove`、重启后无 Guard preset、重装恢复（仅 Guard，13 checks）。
-- P0/P1/P2/P4/P6 的真实宿主安装、负向权限、审批、隔离、MCP 重连/ask、host payload、exec-host 等测试；详见 HANDOFF。
-- 独立构建与原生二进制权限、输入闭包/摘要机制在 `scripts/build.mjs`；尚无发布清单/标签。
+- [x] 版本与标签：`0.1.1` / `v0.1.1`；不添加 LICENSE。
+- [x] 独立构建与 Release 脚本：干净树、注释标签与版本一致、两次构建同摘要、原生 launcher 0500、`SHA256SUMS`/`release.json`。
+- [x] 标签 CI（主仓 Guard 专用）：校验注释标签与主线祖先、构建、校验和、上传附件、创建 Release；v0.1.1 修复了 v0.1.0 的祖先检查缺陷。
+- [x] Guard-only 真实包生命周期：安装、重启、卸载、重装（v0.1.0 已有，v0.1.1 继承）。
+- [ ] Guard+Team v0.4.1 双装/顺序/卸载/受管验收：由 Team v0.4.1 与 Guard 发布后并行验证，issue #1096 跟踪。
+- [ ] 真实 provider schema/tokenization：需用户提供独立真实凭据/环境；当前不计为已验证。
+- [ ] 未支持范围外的远程 MCP/SSH；如要支持需独立设计/上游修复。
 
 ## 明确不在已验收范围
 
-- 受管 Team、P5.2 双仓集成与恢复；Team v0.4.0 双装、升级/回退、旧版不兼容尚未实测。
-- 真实 provider 的 schema 接受度、tokenization、上下文截断/成本；当前只有 host-side payload 观测。
-- 远程 MCP session-expiry replay、远程执行主机/SSH、tool-exec-host prefix/parameter 的具体副本（switch 风格已验证同一 `exec.host` 拒绝）、120s/Officer 端到端。
+- 远程 MCP session-expiry replay、远程执行主机/SSH、真实 provider 的 tokenization/截断/成本。
+- 通用审批队列；现有实现是 fail-closed 频控。
+- tool-exec-host prefix/parameter 具体副本（switch 风格已验证同一 `exec.host` 拒绝）。

@@ -4,8 +4,8 @@
 
 ## 版本与安装路径
 
-- v0.1.0：本地试用版，已发布 Release 附件。其标签 CI 因带注释标签祖先检查缺陷失败；该部署缺陷在 v0.1.1 修复。
-- v0.1.1：当前发布版本，标签 `v0.1.1`，GitHub Release 附件：
+- v0.1.0：本地试用版，已发布 Release 附件。其标签触发的 CI 因标签检出后 `origin/main` 未更新而失败；资产用手工构建/上传并校验。
+- v0.1.1：当前发布版本，标签 `v0.1.1`，GitHub Release 附件（2027-01-01 发布，SHA-256 `e5038f029fc9d2ec275e025c84da5a67ee1ad01e20ca359221a2a07aba97dcec`）：
   - `dsh-session-guard-0.1.1.tgz`
   - `SHA256SUMS`
   - `release.json`
@@ -25,9 +25,9 @@
 
 - [x] 版本与标签：`0.1.1` / `v0.1.1`；不添加 LICENSE。
 - [x] 独立构建与 Release 脚本：干净树、注释标签与版本一致、两次构建同摘要、原生 launcher 0500、`SHA256SUMS`/`release.json`。
-- [x] 标签 CI（主仓 Guard 专用）：校验注释标签与主线祖先、构建、校验和、上传附件、创建 Release；v0.1.1 修复了 v0.1.0 的祖先检查缺陷。
+- [~] 标签 CI：v0.1.1 的标签触发工作流仍因浅获取缺少 `origin/main` 失败；已改为比较 `FETCH_HEAD` 并通过 PR 合入 main（后续标签生效），v0.1.1 资产由 release 脚本验证后手工上传。
 - [x] Guard-only 真实包生命周期：安装、重启、卸载、重装（v0.1.0 已有，v0.1.1 继承）。
-- [ ] Guard+Team v0.4.1 双装/顺序/卸载/受管验收：由 Team v0.4.1 与 Guard 发布后并行验证，issue #1096 跟踪。
+- [x] Guard+Team v0.4.1 release-branch 验收：Team `v041-release` 工作流（run 53123748107）成功从 Guard v0.1.1 Release 下载并校验 tarball，在 guard-first 与 team-first 两种加载顺序通过 managed Team 集成，浏览器也通过 managed Team 工具验收；Team v0.4.1 标签/Release 由 Team 侧继续完成，issue #1096 跟踪。
 - [ ] 真实 provider schema/tokenization：需用户提供独立真实凭据/环境；当前不计为已验证。
 - [ ] 未支持范围外的远程 MCP/SSH；如要支持需独立设计/上游修复。
 

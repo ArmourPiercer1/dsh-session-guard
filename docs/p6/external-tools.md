@@ -43,7 +43,7 @@ externalTools:
 
 - 工作区技能已由 [skills.md](skills.md) 独立接入；本外部工具段仍不包含技能，`skill` 名称保留给 Guard 自有技能工具。
 - 已实现同一会话/同一工具的批准频率限制：60 秒窗口内最多 10 次，超出时 fail-closed `guard approval rate limit reached`，不打开第 11 张审批卡；按 server/工具更细的秒级限流、120 秒超时/Officer 同卡并存、更细的外部工具效果展示与远程 session-expiry replay 仍待补齐。外部工具总数/每 MCP server 上限已实现并有单元断言。
-- 更细的外部工具效果展示、MCP 重连失败/重连耗尽与工具列表动态变化的完整订阅语义；成功重连与 re-pin 的最小用例见 [reconnect.md](reconnect.md)。非本地执行主机的 external allow/ask 均由 [exec-host.md](exec-host.md) 的 fail-closed 规则拒绝。
+- 更细的外部工具效果展示、同连接 `notifications/tools/list_changed` 实时订阅与远程 MCP session-expiry replay；本地 stdio 成功重连、有界耗尽和重连后工具目录变化见 [reconnect.md](reconnect.md)。非本地执行主机的 external allow/ask 均由 [exec-host.md](exec-host.md) 的 fail-closed 规则拒绝。
 - 受管 Team 预设的外部工具能力；该预设暂时拒绝 `externalTools`。
 
 ## 设计裁决（2026-12-31）

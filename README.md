@@ -1,8 +1,12 @@
 # DSH Session Guard
 
-为 DSH 普通会话和外部插件提供工具权限控制。独立仓库正在建设中，当前分支包含工程基础、设计和 P0 真实宿主验证（实验 A、B、C、D 已通过），P1 独立运行基线（可从源码构建 Guard），以及 P2 工具审批与消费者会话服务；尚未发布本仓标签或安装包。
+为 DSH 普通会话和外部插件提供工具权限控制。Guard 现已独立发布：
 
-需要使用现有版本时，请从 [Team v0.4.0 正式版](https://github.com/ArmourPiercer1/dsh-agent-team/releases/tag/v0.4.0) 下载 `dsh-session-guard-0.4.0.tgz` 和 `SHA256SUMS`。该版本支持 Linux x64、DSH 0.3.0-rc.1 和静态权限。它没有本仓规划中的审批 Officer。
+- 最新版本：`v0.1.1`（Team v0.4.1 兼容版），从 [Guard v0.1.1 Release](https://github.com/ArmourPiercer1/dsh-session-guard/releases/tag/v0.1.1) 下载 `dsh-session-guard-0.1.1.tgz` 与 `SHA256SUMS`。
+- 本地试用版：`v0.1.0`，见 [Guard v0.1.0 Release](https://github.com/ArmourPiercer1/dsh-session-guard/releases/tag/v0.1.0)。
+- Team v0.4.1 起通过公开 `sessionGuard` 服务消费 Guard；Guard 不再内嵌于 Team，Team v0.4.0 的旧附件仍包含旧 Guard。Team 兼容对接见 [dsh-agent-team issue #1096](https://github.com/ArmourPiercer1/dsh-agent-team/issues/1096)。
+
+v0.1.1 支持 Linux x64、DSH 0.3.0-rc.1、本地执行主机与本地 stdio MCP。许可证按用户决定暂不添加（保留所有权利）。支持范围、已知限制和校验方式见 `docs/p6/release.md` 与 Release 说明。
 
 ## 接手开发
 

@@ -175,6 +175,7 @@ function configIdentity(config: GuardConfig): string {
   const identity = JSON.stringify([
     subject.host, subject.session, subject.product, config.context.workspace,
     config.rootId, config.sourceId, config.digest, config.tools, config.externals.map(entry => [entry.name, entry.mode]), config.skills.map(entry => [entry.name, entry.mode]),
+    config.officerAsk.map(entry => [entry.tool, entry.allowedPaths, entry.checkItems, entry.skills, entry.timeoutMs ?? null]),
   ])
   if (identity === undefined) throw new Error('guard configuration identity is invalid')
   return identity
@@ -636,10 +637,15 @@ export function apply(ctx: Lifecycle, pluginConfig?: unknown) {
     const programs = await preparePrograms(home)
     if (active.get(ctx) !== incarnation) return
     const askOfficer: Host['askOfficer'] = async input => {
-      if (officerHub === undefined || !officerHub.handles(input.tool)) return undefined
-      let trustRevision: number | undefined
-      try { trustRevision = activation?.details(input.sessionId).trustRevision } catch { return undefined }
-      return officerHub.startAsk({ ...input, ...(trustRevision === undefined ? {} : { trustRevision }) })
+      if (officerHub === undefined) return undefined
+      // Resolve the delegation from the currently trusted activation instead
+      // of plugin/profile state. A changed policy, trust revision, or detached
+      // session fails closed before any Officer review starts.
+      let details: GuardTrustDetails | undefined
+      try { details = activation?.details(input.sessionId) } catch { return undefined }
+      const delegate = details?.officerAsk.find(entry => entry.tool === input.tool)
+      if (details === undefined || delegate === undefined) return undefined
+      return officerHub.startAsk({ ...input, trustRevision: details.trustRevision }, delegate)
     }
     const officerCancel = (sessionId: string): void => { officerHub?.cancelSession(sessionId) }
     const reportOfficer: Host['reportOfficer'] = report => { officerHub?.reportAsk(report) }
@@ -666,12 +672,12 @@ export function apply(ctx: Lifecycle, pluginConfig?: unknown) {
     }
     if (active.get(ctx) !== incarnation) { await activation.close(); return }
     const configured = pluginConfig === undefined ? undefined : (record(pluginConfig) ? pluginConfig.officer : undefined)
-    const askConfig = pluginConfig === undefined ? undefined : (record(pluginConfig) ? pluginConfig.officerAsk : undefined)
+    const ignoredProfileOfficerAsk = pluginConfig !== undefined && record(pluginConfig) && Object.hasOwn(pluginConfig, 'officerAsk')
     let createdOfficer
     try { createdOfficer = await createGuardOfficer(host, configured) } catch { createdOfficer = undefined }
     if (active.get(ctx) !== incarnation) { if (createdOfficer) await createdOfficer.dispose(); await activation.close(); return }
     officer = createdOfficer
-    officerHub = createdOfficer === undefined ? undefined : createOfficerHub(createdOfficer.service, askConfig)
+    officerHub = createdOfficer === undefined ? undefined : createOfficerHub(createdOfficer.service, { ignoredProfileOfficerAsk })
     const created = createGuardSessionService(host, activation, { presetId: MANAGED_PRESET_ID })
     managedResolver.attach(created.managed)
     service = created

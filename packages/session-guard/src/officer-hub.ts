@@ -1,14 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type { Agent, Host } from '@dsh-session-guard/dsh-adapter'
 import type { OfficerDecision, OfficerReviewRequest, OfficerService } from '@dsh-session-guard/officer'
+import type { OfficerDelegation } from './config.ts'
 
-export type OfficerDelegation = Readonly<{
-  allowedPaths: readonly string[]
-  checkItems: readonly string[]
-  skills: readonly string[]
-  timeoutMs?: number
-}>
-export type OfficerAskConfig = Readonly<Record<string, OfficerDelegation>>
+export type { OfficerDelegation } from './config.ts'
 export type OfficerAskEnvelope = Readonly<{
   askId: string
   tool: string
@@ -41,10 +36,9 @@ export type OfficerHubEntry = Readonly<{
 }>
 export type OfficerHubState = Readonly<{ entries: readonly OfficerHubEntry[]; delegatedTools: readonly string[]; configError?: string }>
 export type OfficerHub = Readonly<{
-  state(sessionId: string): OfficerHubState
+  state(sessionId: string, delegatedTools?: readonly string[]): OfficerHubState
   startManual(agent: Agent, request: Omit<OfficerReviewRequest, 'id'>): Readonly<{ ok: true; reviewId: string } | { ok: false; error: 'busy' | 'unavailable' }>
-  startAsk(input: Parameters<NonNullable<Host['askOfficer']>>[0]): Promise<Readonly<{ decision: 'approve' | 'reject' | 'escalate'; reason?: string }> | undefined>
-  handles(tool: string): boolean
+  startAsk(input: Parameters<NonNullable<Host['askOfficer']>>[0], delegate: OfficerDelegation): Promise<Readonly<{ decision: 'approve' | 'reject' | 'escalate'; reason?: string }> | undefined>
   cancelSession(sessionId: string): void
   reportAsk(report: Parameters<NonNullable<Host['reportOfficer']>>[0]): void
   takeOver(sessionId: string, reviewId: string, decision: 'approve' | 'reject' | 'escalate'): boolean
@@ -58,51 +52,19 @@ type Job = {
 const ASK_TIMEOUT_MS = 60_000
 const MAX_ASK_TIMEOUT_MS = 120_000
 const MAX_JOBS = 256
-function record(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) }
 function clean(value: string): string { return value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim() }
-function bounded(value: unknown, name: string, max: number, required = true): string | undefined {
-  if (value === undefined && !required) return undefined
-  if (typeof value !== 'string' || value.length === 0 || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) throw new Error(`invalid officer ask config: ${name} must be a bounded string`)
-  return value
-}
-function strings(value: unknown, name: string, maxItems: number, maxLength: number, required: boolean): readonly string[] {
-  if (value === undefined && !required) return []
-  if (!Array.isArray(value) || value.length > maxItems) throw new Error(`invalid officer ask config: ${name} must be an array of at most ${maxItems} strings`)
-  for (const [index, item] of value.entries()) bounded(item, `${name}[${index}]`, maxLength)
-  return Object.freeze([(value as readonly string[])].flat())
-}
-function parseConfig(raw: unknown): Readonly<{ config: OfficerAskConfig; error?: string }> {
-  if (raw === undefined) return Object.freeze({ config: Object.freeze({}) })
-  try {
-    if (!record(raw)) throw new Error('invalid officer ask config: expected an object of tool delegates')
-    const config: Record<string, OfficerDelegation> = {}
-    for (const [tool, rawDelegate] of Object.entries(raw)) {
-      if (typeof tool !== 'string' || tool.length === 0 || tool.length > 128 || /[\u0000-\u001f\u007f]/.test(tool)) throw new Error('invalid officer ask config: tool names must be bounded strings')
-      if (!record(rawDelegate)) throw new Error(`invalid officer ask config: delegate ${tool} must be an object`)
-      const allowed = new Set(['allowedPaths', 'checkItems', 'skills', 'timeoutMs'])
-      for (const key of Object.keys(rawDelegate)) if (!allowed.has(key)) throw new Error(`invalid officer ask config: unknown key ${key} in delegate ${tool}`)
-      let timeout: number | undefined
-      if (rawDelegate.timeoutMs !== undefined) {
-        if (typeof rawDelegate.timeoutMs !== 'number' || !Number.isSafeInteger(rawDelegate.timeoutMs) || rawDelegate.timeoutMs < 1 || rawDelegate.timeoutMs > 1_800_000) throw new Error(`invalid officer ask config: timeoutMs in delegate ${tool} must be an integer in [1, 1800000]`)
-        timeout = rawDelegate.timeoutMs
-      }
-      const allowedPaths = strings(rawDelegate.allowedPaths, 'allowedPaths', 64, 4096, true)
-      const checkItems = strings(rawDelegate.checkItems, 'checkItems', 32, 1000, true)
-      if (allowedPaths.length === 0 || checkItems.length === 0) throw new Error(`invalid officer ask config: delegate ${tool} must declare nonempty allowedPaths and checkItems`)
-      const skills = strings(rawDelegate.skills, 'skills', 64, 128, false)
-      config[tool] = Object.freeze({ allowedPaths, checkItems, skills, ...(timeout === undefined ? {} : { timeoutMs: timeout }) })
-    }
-    return Object.freeze({ config: Object.freeze(config) })
-  } catch (error) {
-    return Object.freeze({ config: Object.freeze({}), error: clean(error instanceof Error ? error.message : 'invalid officer ask config').slice(0, 500) })
-  }
-}
 function message(error: unknown): string { return error instanceof Error ? error.message : String(error) }
 
-export function createOfficerHub(service: OfficerService, rawConfig: unknown): OfficerHub {
-  const parsed = parseConfig(rawConfig)
-  const config = parsed.config
-  const configError = parsed.error
+export function createOfficerHub(
+  service: OfficerService,
+  options: Readonly<{ ignoredProfileOfficerAsk?: boolean }> = {},
+): OfficerHub {
+  // A profile-level officerAsk was never part of the workspace policy or its
+  // trust preview. It is now ignored rather than silently kept as a second,
+  // invisible delegation path; the panel reports that fail-closed change.
+  const configError = options.ignoredProfileOfficerAsk === true
+    ? 'profile officerAsk is ignored; configure officerAsk in the workspace policy and confirm the change'
+    : undefined
   const jobs = new Map<string, Job>()
   const pushJob = (job: Job): void => {
     jobs.set(job.id, job)
@@ -127,7 +89,7 @@ export function createOfficerHub(service: OfficerService, rawConfig: unknown): O
     job.error = text.slice(0, 1000); job.finishedAt = Date.now()
     if (job.settledBy === undefined) job.settledBy = 'system'
   }
-  const state = (sessionId: string): OfficerHubState => Object.freeze({
+  const state = (sessionId: string, delegatedTools: readonly string[] = []): OfficerHubState => Object.freeze({
     entries: Object.freeze([...jobs.values()].filter(job => job.parentSessionId === sessionId)
       .sort((left, right) => right.startedAt - left.startedAt).slice(0, 12)
       .map(job => Object.freeze({
@@ -136,10 +98,10 @@ export function createOfficerHub(service: OfficerService, rawConfig: unknown): O
         ...(job.error === undefined ? {} : { error: job.error }), ...(job.settledBy === undefined ? {} : { settledBy: job.settledBy }),
         ...(job.ask === undefined ? {} : { ask: job.ask }), ...(job.approval === undefined ? {} : { approval: job.approval }), ...(job.execution === undefined ? {} : { execution: job.execution }),
       }))),
-    delegatedTools: Object.freeze(Object.keys(config).sort()),
+    delegatedTools: Object.freeze([...new Set(delegatedTools.filter(tool =>
+      typeof tool === 'string' && tool.length > 0 && tool.length <= 128 && !/[\u0000-\u001f\u007f]/.test(tool)))].sort()),
     ...(configError === undefined ? {} : { configError }),
   })
-  const handles = (tool: string): boolean => config[tool] !== undefined
   const startManual = (agent: Agent, request: Omit<OfficerReviewRequest, 'id'>): Readonly<{ ok: true; reviewId: string } | { ok: false; error: 'busy' | 'unavailable' }> => {
     if (pendingFor(agent.session.id)) return Object.freeze({ ok: false, error: 'busy' })
     const id = 'officer-ui-' + randomUUID()
@@ -148,9 +110,12 @@ export function createOfficerHub(service: OfficerService, rawConfig: unknown): O
     void service.review(agent, { ...request, id }).then(decision => settle(job, decision), error => fail(job, error))
     return Object.freeze({ ok: true, reviewId: id })
   }
-  const startAsk = async (input: Parameters<NonNullable<Host['askOfficer']>>[0]): Promise<Readonly<{ decision: 'approve' | 'reject' | 'escalate'; reason?: string }> | undefined> => {
-    const delegate = config[input.tool]
-    if (delegate === undefined || input.signal?.aborted || pendingFor(input.sessionId)) return undefined
+  const startAsk = async (
+    input: Parameters<NonNullable<Host['askOfficer']>>[0],
+    delegate: OfficerDelegation,
+  ): Promise<Readonly<{ decision: 'approve' | 'reject' | 'escalate'; reason?: string }> | undefined> => {
+    if (delegate.allowedPaths.length === 0 || delegate.checkItems.length === 0) return undefined
+    if (input.signal?.aborted || pendingFor(input.sessionId)) return undefined
     if (input.workspace !== input.agent.session.header.cwd) return undefined
     const id = 'officer-ask-' + randomUUID()
     const title = clean(`Guard approval for ${input.tool}`).slice(0, 512)
@@ -207,5 +172,5 @@ export function createOfficerHub(service: OfficerService, rawConfig: unknown): O
     for (const job of jobs.values()) if (job.state === 'running') { try { service.cancel(job.id) } catch {} }
     jobs.clear()
   }
-  return Object.freeze({ state, startManual, startAsk, handles, cancelSession, reportAsk, takeOver, cancel, dispose })
+  return Object.freeze({ state, startManual, startAsk, cancelSession, reportAsk, takeOver, cancel, dispose })
 }

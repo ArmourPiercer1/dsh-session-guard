@@ -363,7 +363,9 @@ export function registerGuardRoutes(host: GuardWebHost, activation: ReviewPort, 
         const live = binding(id)
         if (!live) { forget(id); return send(res, 403, { id, outcome: 'unavailable' }) }
         if (officerHub === undefined) return send(res, 200, { id, outcome: 'unavailable', reason: 'officer service unavailable' })
-        const state = officerHub.state(id)
+        let delegatedTools: readonly string[] = []
+        try { delegatedTools = activation.details(id).officerAsk.map(entry => entry.tool) } catch {}
+        const state = officerHub.state(id, delegatedTools)
         return send(res, 200, { id, outcome: 'officer', entries: state.entries, delegatedTools: state.delegatedTools,
           ...(state.configError === undefined ? {} : { configError: state.configError }) })
       })

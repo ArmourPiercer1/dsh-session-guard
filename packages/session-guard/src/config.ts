@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import { parseDocument } from 'yaml'
-import { canonicalPath, compilePolicy, coversPath, supportsAsk } from '@dsh-session-guard/policy'
+import { canonicalPath, compilePolicy, coversPath, decide, supportsAsk } from '@dsh-session-guard/policy'
 import type { Backend, Capability, Context, PathRule, Rules, Snapshot, ToolPolicy, Verdict } from '@dsh-session-guard/policy'
 
 export const MAX_POLICY_BYTES = 1_048_576
@@ -10,7 +10,7 @@ const POLICY_FILE = 'policy.yaml'
 const POLICY_SELECTION_FILE = 'policy.active'
 const POLICY_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:yaml|yml)$/
 const LAUNCH_TOOLS = new Set(['grep', 'glob', 'bash'])
-const TOP_KEYS = new Set(['version', 'sandboxBackend', 'tools', 'externalTools', 'skills'])
+const TOP_KEYS = new Set(['version', 'sandboxBackend', 'tools', 'externalTools', 'skills', 'officerAsk'])
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const MAX_SKILLS = 64
 const EXTERNAL_NAME = /^[A-Za-z0-9_-]{1,64}$/
@@ -21,6 +21,11 @@ const FIXED_TOOL_NAMES = new Set(['read', 'write', 'edit', 'bash', 'grep', 'glob
 const MANAGED_COLLABORATION_NAME = /^(team_[a-z0-9_]+|wait_agent)$/
 const TOOL_KEYS = new Set(['read', 'write', 'web', 'execute'])
 const PATH_KEYS = new Set(['allow', 'deny', 'ask', 'default'])
+const OFFICER_ASK_KEYS = new Set(['allowedPaths', 'checkItems', 'skills', 'timeoutMs'])
+const MAX_OFFICER_DELEGATES = 64
+const MAX_OFFICER_PATHS = 64
+const MAX_OFFICER_CHECK_ITEMS = 32
+const MAX_OFFICER_SKILLS = 64
 const PROTECTED: PathRule = { allow: ['.'], deny: [POLICY_DIR], default: 'deny' }
 const DENY_PATHS: PathRule = { default: 'deny' }
 
@@ -42,6 +47,13 @@ export type ExternalToolPolicy = Readonly<{
 }>
 export type ExternalToolAvailability = Readonly<{ name: string; fingerprint: string }>
 const EXTERNAL_MODES = new Set<ExternalToolMode>(['allow', 'ask', 'deny'])
+export type OfficerDelegation = Readonly<{
+  allowedPaths: readonly string[]
+  checkItems: readonly string[]
+  skills: readonly string[]
+  timeoutMs?: number
+}>
+export type OfficerAskPolicy = OfficerDelegation & Readonly<{ tool: string }>
 
 /** Fingerprint a host tool's model-facing definition. Execution code is outside this digest. */
 export function externalToolFingerprint(definition: unknown): string {
@@ -89,6 +101,8 @@ export type GuardConfig = Readonly<{
   externals: readonly ExternalToolPolicy[]
   /** Explicit per-skill modes for the Guard-owned workspace skill tool. */
   skills: readonly Readonly<{ name: string; mode: GuardSkillMode }>[]
+  /** Policy-scoped advisory Officer delegations for exact ask-capable tools. */
+  officerAsk: readonly OfficerAskPolicy[]
 }>
 
 type RuleDraft = { read?: PathRule; write?: PathRule; execute?: Verdict; web?: Verdict }
@@ -222,6 +236,120 @@ function parseExternalTools(value: unknown): readonly { name: string; mode: Exte
     entries.push({ name: rawName, mode: rawMode as ExternalToolMode, available: false })
   }
   entries.sort((left, right) => compareText(left.name, right.name))
+  return Object.freeze(entries)
+}
+
+function hasAskRule(entry: SelectedRule): boolean {
+  return (entry.rules.read?.ask?.length ?? 0) > 0 || (entry.rules.write?.ask?.length ?? 0) > 0 ||
+    entry.rules.execute === 'ask' || entry.rules.web === 'ask'
+}
+
+function officerText(value: unknown, field: string, maxLength: number): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > maxLength || /[\u0000-\u001f\u007f]/.test(value)) {
+    fail(field, `use a nonempty string without control characters of at most ${maxLength} characters`)
+  }
+  return value
+}
+
+function officerList(value: unknown, field: string, maxItems: number, maxLength: number, minItems: number): readonly string[] {
+  if (!Array.isArray(value) || value.length < minItems || value.length > maxItems) {
+    fail(field, `use a list of between ${minItems} and ${maxItems} bounded strings`)
+  }
+  const sorted: string[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const item = officerText(value[index], `${field}[${index}]`, maxLength)
+    if (item.trim().length === 0) fail(`${field}[${index}]`, 'use a nonblank string')
+    sorted.push(item)
+  }
+  if (new Set(sorted).size !== sorted.length) fail(field, 'remove duplicate entries')
+  return Object.freeze(sorted)
+}
+
+// The policy is the only source of automatic Officer delegation. allowedPaths
+// are concrete workspace paths, never patterns, and must be readable without
+// approval under this same policy. A delegated tool that can read bounds the
+// paths to its own read allow; other delegated tools (write-only, skill, or
+// external asks) may use paths readable through another selected tool in the
+// same session policy. The Officer never gains a path the session cannot read.
+function parseOfficerAsk(
+  value: unknown,
+  selected: readonly SelectedRule[],
+  snapshot: Snapshot,
+  workspace: string,
+  controlDir: string,
+  externals: readonly { name: string; mode: ExternalToolMode }[],
+  skills: readonly Readonly<{ name: string; mode: GuardSkillMode }>[],
+): readonly OfficerAskPolicy[] {
+  if (value === undefined) return Object.freeze([])
+  if (!(value instanceof Map)) fail('policy.officerAsk', 'use a mapping of exact ask-capable tool names to Officer delegates')
+  if (value.size > MAX_OFFICER_DELEGATES) fail('policy.officerAsk', `use at most ${MAX_OFFICER_DELEGATES} Officer delegates`)
+  const byName = new Map(selected.map(entry => [entry.name, entry]))
+  const readTools = selected.filter(entry => entry.capability.effects.includes('read'))
+  const askable = new Set<string>()
+  for (const entry of selected) if (hasAskRule(entry)) askable.add(entry.name)
+  if (skills.some(entry => entry.mode === 'ask')) askable.add('skill')
+  for (const entry of externals) if (entry.mode === 'ask') askable.add(entry.name)
+  const allowedRead = (tool: string, target: string): boolean => {
+    const own = byName.get(tool)
+    const candidates = own?.capability.effects.includes('read') ? [own] : readTools
+    return candidates.some(entry => {
+      try {
+        return decide(snapshot, {
+          context: snapshot.context, key: entry.capability.key, effects: [{ effect: 'read', target }],
+        }).verdict === 'allow'
+      } catch { return false }
+    })
+  }
+  const entries: OfficerAskPolicy[] = []
+  for (const [rawTool, rawDelegate] of value) {
+    if (typeof rawTool !== 'string' || rawTool.length === 0 || rawTool.length > 128 || /[\u0000-\u001f\u007f]/.test(rawTool)) {
+      fail('policy.officerAsk', 'use exact tool names matching the configured Guard tools')
+    }
+    if (/[*?\[\]]/.test(rawTool)) fail(`policy.officerAsk.${rawTool}`, 'wildcards are not supported; use one exact ask-capable tool name')
+    if (!askable.has(rawTool)) {
+      fail(`policy.officerAsk.${rawTool}`, 'use an exact tool that has an ask rule in this policy; unknown tools, wildcards, and tools without ask are not delegated')
+    }
+    const field = `policy.officerAsk.${rawTool}`
+    if (!(rawDelegate instanceof Map)) fail(field, 'use a mapping with allowedPaths, checkItems, skills, and timeoutMs')
+    onlyKeys(rawDelegate, OFFICER_ASK_KEYS, field, 'use only allowedPaths, checkItems, skills, and timeoutMs')
+    const rawPaths = rawDelegate.get('allowedPaths')
+    if (!Array.isArray(rawPaths)) fail(`${field}.allowedPaths`, 'provide a list of workspace paths')
+    if (rawPaths.length < 1 || rawPaths.length > MAX_OFFICER_PATHS) fail(`${field}.allowedPaths`, `use between 1 and ${MAX_OFFICER_PATHS} paths`)
+    const allowedPaths: string[] = []
+    for (let index = 0; index < rawPaths.length; index += 1) {
+      const itemField = `${field}.allowedPaths[${index}]`
+      const rawPath = officerText(rawPaths[index], itemField, 4096)
+      if (/[*?\[\]]/.test(rawPath)) fail(itemField, 'use one concrete path, not a wildcard pattern')
+      const canonical = io(itemField, 'use a canonical workspace path', () => canonicalPath(rawPath, workspace))
+      if (!coversPath(workspace, canonical)) fail(itemField, 'use a path inside the bound workspace')
+      if (within(controlDir, canonical)) fail(itemField, 'do not include the Guard policy directory')
+      if (allowedPaths.includes(canonical)) fail(itemField, 'remove duplicate paths')
+      if (!allowedRead(rawTool, canonical)) {
+        fail(itemField, 'use a path that this policy allows for reading without approval')
+      }
+      allowedPaths.push(canonical)
+    }
+    const checkItems = officerList(rawDelegate.get('checkItems'), `${field}.checkItems`, MAX_OFFICER_CHECK_ITEMS, 1000, 1)
+    const skillsList = rawDelegate.has('skills')
+      ? officerList(rawDelegate.get('skills'), `${field}.skills`, MAX_OFFICER_SKILLS, 128, 0)
+      : Object.freeze([])
+    let timeoutMs: number | undefined
+    if (rawDelegate.has('timeoutMs')) {
+      const rawTimeout = rawDelegate.get('timeoutMs')
+      if (typeof rawTimeout !== 'number' || !Number.isSafeInteger(rawTimeout) || rawTimeout < 1 || rawTimeout > 1_800_000) {
+        fail(`${field}.timeoutMs`, 'use an integer in [1, 1800000]')
+      }
+      timeoutMs = rawTimeout
+    }
+    entries.push(Object.freeze({
+      tool: rawTool,
+      allowedPaths: Object.freeze(allowedPaths),
+      checkItems,
+      skills: skillsList,
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    }))
+  }
+  entries.sort((left, right) => compareText(left.tool, right.tool))
   return Object.freeze(entries)
 }
 
@@ -644,7 +772,7 @@ export function writePolicyDocument(workspace: string, expected: PolicyVersion, 
 function compileConfigFromSource(frozenContext: Context, registry: readonly Capability[], source: SourceRead): GuardConfig {
   const workspace = frozenContext.workspace
   const doc = parsePolicy(source.text)
-  onlyKeys(doc, TOP_KEYS, 'policy', 'use only version, sandboxBackend, tools, externalTools, and skills')
+  onlyKeys(doc, TOP_KEYS, 'policy', 'use only version, sandboxBackend, tools, externalTools, skills, and officerAsk')
   const externals = parseExternalTools(doc.get('externalTools'))
   const skills = parseSkills(doc.get('skills'))
   if (doc.get('version') !== 1) fail('policy.version', 'set version to the integer 1')
@@ -676,6 +804,7 @@ function compileConfigFromSource(frozenContext: Context, registry: readonly Capa
   const body = compilePolicy({ context: frozenContext, backend, capabilities: selected.map(item => item.capability), tools: relaxedTools(tools) })
   if (!body.ok) fail('policy', 'use only supported effects and valid static rules for registered tools')
   assertRepresentable(backend, body.value, selected)
+  const officerAsk = parseOfficerAsk(doc.get('officerAsk'), selected, compiled.value, workspace, policyControlPath(workspace), externals, skills)
   return Object.freeze({
     context: frozenContext, rootId: source.rootId, sourceId: source.sourceId, digest: source.digest,
     snapshot: compiled.value, bodySnapshot: body.value, source: source.source, tools: Object.freeze([...names]),
@@ -685,6 +814,7 @@ function compileConfigFromSource(frozenContext: Context, registry: readonly Capa
     ...(source.fallback === undefined ? {} : { fallback: source.fallback }),
     externals,
     skills,
+    officerAsk,
   })
 }
 

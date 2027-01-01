@@ -3,7 +3,7 @@ import { openSync, closeSync, constants, lstatSync as dbLstatSync, mkdirSync as 
 import type { BigIntStats as DbBigIntStats } from 'node:fs'
 import { isAbsolute as dbIsAbsolute, join as dbJoin, resolve as dbResolve } from 'node:path'
 import { randomBytes } from "node:crypto"
-import type { GuardConfig, PolicyFallbackReason } from "./config.ts"
+import type { GuardConfig, OfficerAskPolicy, PolicyFallbackReason } from "./config.ts"
 import { previewConfig, type SandboxAvailability } from "./preview.ts"
 
 export type TrustScope = 'session' | 'workspace'
@@ -12,6 +12,7 @@ export type TrustMode = TrustScope | 'readonly'
 export type GuardTrustDetails = Readonly<{
   trustRevision: number; preview: string; digest: string; scope: TrustMode
   policyFile?: string; policyFiles: readonly string[]; fallback?: PolicyFallbackReason
+  officerAsk: readonly OfficerAskPolicy[]
 }>
 
 export type Challenge = Readonly<{
@@ -176,6 +177,7 @@ export function createGuardTrust(home: string, read: () => GuardConfig, stop: ()
     return Object.freeze({
       trustRevision: running.revision, preview: preview.text, digest: running.binding.previewDigest, scope: running.scope,
       policyFiles: running.config.policyFiles,
+      officerAsk: running.config.officerAsk,
       ...(running.config.policyFile === undefined ? {} : { policyFile: running.config.policyFile }),
       ...(running.config.fallback === undefined ? {} : { fallback: running.config.fallback }),
     })

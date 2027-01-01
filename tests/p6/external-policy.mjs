@@ -139,6 +139,18 @@ try {
   assert.equal(rejected.isError, true)
   assert.deepEqual(approvalCalls, ['p6_extra_001', 'p6_extra_001'])
 
+  // The same session/tool gets at most ten approval cards per 60 seconds;
+  // the eleventh fails closed without consuming another human interaction.
+  approval = 'allowed-once'
+  for (let index = 0; index < 8; index += 1) {
+    const limited = await callTool(ctx, agent, 'p6_extra_001', { marker: `rate-${index}` })
+    assert.equal(limited.isError, false, JSON.stringify(limited.content))
+  }
+  const rateLimited = await callTool(ctx, agent, 'p6_extra_001', { marker: 'rate-over' })
+  assert.equal(rateLimited.isError, true, 'the eleventh request in the window must fail closed')
+  assert.match(rateLimited.content?.filter(block => block.type === 'text').map(block => block.text).join('\n') ?? '', /guard approval rate limit reached/)
+  assert.equal(approvalCalls.length, 10, 'the rate-limited call must not open another approval card')
+
   const denied = await callTool(ctx, agent, 'p6_extra_002', { marker: 'deny' })
   assert.equal(denied.isError, true, 'deny-mode external tools must not execute')
   const failedDenied = await callTool(ctx, agent, 'mcp__poc9__echo', { text: 'down' })

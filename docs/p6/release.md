@@ -13,8 +13,8 @@
 - 普通受限 Guard 会话；本地执行主机；本地 stdio MCP；显式 `externalTools`/`skills` 策略；真实宿主审批卡与包级安装生命周期。
 - 受管 Team（P5.2）不在本次 Guard 独立发布范围；Team 开发侧计划在完成 Guard 组件拆分后发布 v0.4.1，双仓配合项开 issue/draft PR 跟踪，不阻塞 Guard 本地范围发布。
 - 远程 MCP Streamable HTTP、远程执行主机/SSH、真实模型 provider schema/tokenization 未验证。远程 MCP session-expiry 重放只能在支持说明中排除或标实验性；当前 Guard 对非本地执行主机 fail-closed。
-- Officer 自动 ask 仍是静态管理员 profile、非默认、实验性；不得宣称安全自动审批。P4 H5（Officer 配置/数据范围）仍是已知缺口。
-- ask 频率限制未实现；无自动批准，仍由人类卡片授权。120 秒超时与 Officer 卡并存的端到端证据仍缺；发布说明不得写成已验证。
+- Officer 自动 ask 配置已迁入工作区策略并由预览/信任约束（P4 H5 已关闭），但仍只是建议性审查，不得宣称安全自动审批；非默认，未配置不自动委托，旧 profile 设置 fail-closed。
+- 已实现每 session+tool 每 60 秒 10 次的 ask 频率限制；无自动批准，仍由人类卡片授权。120 秒超时与 Officer 卡并存的端到端证据仍缺；发布说明不得写成已验证。
 
 ## 发布前必须解决的工程项
 
@@ -35,4 +35,4 @@
 
 - 受管 Team、P5.2 双仓集成与恢复；Team v0.4.0 双装、升级/回退、旧版不兼容尚未实测。
 - 真实 provider 的 schema 接受度、tokenization、上下文截断/成本；当前只有 host-side payload 观测。
-- 远程 MCP session-expiry replay、远程执行主机/SSH、tool-exec-host prefix/parameter 的具体副本（switch 风格已验证同一 `exec.host` 拒绝）、ask 限流、120s/Officer 端到端、P4 H5。
+- 远程 MCP session-expiry replay、远程执行主机/SSH、tool-exec-host prefix/parameter 的具体副本（switch 风格已验证同一 `exec.host` 拒绝）、120s/Officer 端到端。

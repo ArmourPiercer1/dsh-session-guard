@@ -78,6 +78,7 @@ tools:
   grep:
     read:
       allow: [allowed]
+    execute: ask
   bash:
     read:
       allow: [allowed]
@@ -87,6 +88,10 @@ tools:
     read:
       allow: [allowed]
     execute: ask
+officerAsk:
+  glob:
+    allowedPaths: [allowed]
+    checkItems: [Check the allowed glob request]
 `)
   const patch = join(EVIDENCE, 'p1.patch.yml')
   const observerLog = join(EVIDENCE, 'observer.jsonl')
@@ -97,9 +102,9 @@ tools:
   writePatch(patch, `- id: dsh-session-guard
   config:
     officerAsk:
-      glob:
+      grep:
         allowedPaths: ['allowed']
-        checkItems: ['Check the allowed glob request']
+        checkItems: ['Legacy profile grep must not be delegated']
 - id: hmr
   disabled: true
 - id: session-title-llm
@@ -142,10 +147,18 @@ tools:
       ] },
       { contains: 'P1-STARTUP-MULTIPLE', responses: [{ text: 'P1 startup multiple acknowledged' }] },
       { contains: 'allowed/takeover', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'P1 auto officer recommends approval', evidence: [], uncertainties: [] } }] },
-      { contains: 'Guard approval for glob', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'P1 auto officer approved', evidence: [], uncertainties: [] } }] },
+      { contains: 'Guard approval for glob', repeatLast: true, responses: [
+        { tool: 'read', args: { file_path: deniedFile } },
+        { tool: 'structured_output', args: { decision: 'approve', reason: 'P1 auto officer approved', evidence: [], uncertainties: [] } },
+      ] },
+      { contains: 'Guard approval for grep', repeatLast: true, responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'legacy profile officer must not run', evidence: [], uncertainties: [] } }] },
       { contains: 'P1-AUTO-TAKEOVER', responses: [
         { tool: 'glob', args: { pattern: '*.txt', path: join(workspace, 'allowed', 'takeover') } },
         { text: 'P1 auto takeover done' },
+      ] },
+      { contains: 'P1-LEGACY-GREP', responses: [
+        { tool: 'grep', args: { pattern: 'P1_ALLOWED_LINE', path: join(workspace, 'allowed') } },
+        { text: 'P1 legacy grep done' },
       ] },
       { contains: 'P1-OFFICER-TAKEOVER', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'late officer result', evidence: [], uncertainties: [] }, delayMs: 5000 }] },
       { contains: 'P1-OFFICER-CANCEL', responses: [{ tool: 'structured_output', args: { decision: 'approve', reason: 'late cancelled result', evidence: [], uncertainties: [] }, delayMs: 5000 }] },
@@ -271,6 +284,9 @@ tools:
   let details
   try { details = JSON.parse(detailsBody.body) } catch {}
   check('p1-details-api-effective', details?.trustRevision === 1 && details?.scope === 'session' && /已选工具：bash、glob、grep、read/.test(details?.preview ?? ''), JSON.stringify(detailsBody))
+  check('p1-details-officer-ask-visible', /自动 Officer 委托/.test(details?.preview ?? '')
+    && /Check the allowed glob request/.test(details?.preview ?? '') && /仅提供建议/.test(details?.preview ?? ''),
+    'the trusted preview shows the policy-scoped Officer delegation and its advisory nature')
   const revision = page.getByText(new RegExp(`受信任修订 ${details?.trustRevision ?? 1}|Trusted revision ${details?.trustRevision ?? 1}`, 'i')).first()
   await revision.waitFor({ state: 'visible', timeout: 10_000 })
   check('p1-effective-revision-visible', await revision.isVisible(), 'Guard panel shows the trusted config revision')
@@ -316,6 +332,11 @@ tools:
     return { status: response.status, body: await response.json() }
   }, { id: details?.id, content: readFileSync(policyFile, 'utf8'), expectedDigest: currentPolicyDigest })
   check('p1-policy-candidate-valid', candidate.status === 200 && candidate.body?.outcome === 'candidate' && typeof candidate.body?.challenge === 'string' && candidate.body?.preview?.includes('已选工具：bash、glob、grep、read'), JSON.stringify(candidate))
+  check('p1-policy-candidate-officer-ask', candidate.status === 200
+    && /自动 Officer 委托/.test(candidate.body?.preview ?? '')
+    && candidate.body.preview.includes('Check the allowed glob request')
+    && candidate.body.preview.includes('仅提供建议'),
+    'a candidate preview shows the exact delegated tool, read scope and advisory-only note')
   const invalidCandidate = await page.evaluate(async ({ id, expectedDigest }) => {
     const response = await fetch('/dsh-session-guard/policy-candidate', {
       method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -384,9 +405,27 @@ tools:
     && !lastTools.includes('write') && !lastTools.includes('edit') && !lastTools.includes('plugin_manager') && !lastTools.includes('subagent') && !lastTools.includes('web_fetch'), JSON.stringify(lastTools))
   check('p1-guard-status-trusted', guardResponses.some(entry => entry.body.includes('"state":"trusted"')), JSON.stringify(guardResponses.slice(-3)))
   const autoOfficerChildren = observer.filter(entry => entry.event === 'agent-created' && entry.composedPreset === 'dsh-guard-officer')
+  const autoOfficerIds = new Set(autoOfficerChildren.map(entry => entry.sessionId).filter(Boolean))
+  const officerScopeDenied = observer.find(entry => entry.event === 'tool-result' && autoOfficerIds.has(entry.sessionId)
+    && entry.tool === 'read' && String(entry.arguments?.file_path ?? '').endsWith('/secret/data.txt'))
+  check('p1-officer-child-policy-deny', officerScopeDenied?.isError === true && !officerScopeDenied.text.includes('P1_SECRET_LINE'),
+    JSON.stringify(officerScopeDenied))
   const globResult = results.find(entry => entry.tool === 'glob')
   check('p1-auto-ask-officer-child', autoOfficerChildren.length >= 1, JSON.stringify(autoOfficerChildren))
   check('p1-auto-ask-glob-approved', globResult !== undefined && globResult.isError === false, JSON.stringify(globResult))
+  const officerChildrenBeforeLegacy = autoOfficerChildren.length
+  await sendPrompt('P1-LEGACY-GREP')
+  const legacyApprovalCard = page.locator('[data-approval-key]').first()
+  await legacyApprovalCard.waitFor({ state: 'visible', timeout: 20_000 })
+  const legacyApprovalText = await legacyApprovalCard.innerText()
+  check('p1-legacy-profile-officer-ask-ignored', !/Officer recommendation|Officer 建议/.test(legacyApprovalText)
+    && !/Legacy profile grep must not be delegated/.test(legacyApprovalText),
+    legacyApprovalText.slice(0, 600))
+  await legacyApprovalCard.getByRole('button', { name: /Allow once|允许一次/i }).click()
+  await page.getByText('P1 legacy grep done', { exact: true }).first().waitFor({ state: 'visible', timeout: 20_000 })
+  const legacyObserver = readJsonl(observerLog)
+  check('p1-legacy-profile-officer-child-absent', legacyObserver.filter(entry => entry.event === 'agent-created' && entry.composedPreset === 'dsh-guard-officer').length === officerChildrenBeforeLegacy,
+    'the legacy profile officerAsk did not start an Officer child')
 
   const concurrentPolicy = policyBeforeCandidate + '# external concurrent edit\n'
   writeFileSync(policyFile, concurrentPolicy)

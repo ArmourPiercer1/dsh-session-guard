@@ -83,6 +83,11 @@ export function previewConfig(config: GuardConfig, availability?: SandboxAvailab
   const externalLines = config.externals.map(entry =>
     `- ${entry.name}：${verdictText(entry.mode)}${entry.available ? '' : '（当前不可用）'}${entry.fingerprint === undefined ? '' : `；定义摘要：${entry.fingerprint.slice(0, 16)}`}`)
   const skillLines = config.skills.map(entry => `- ${entry.name}：${verdictText(entry.mode)}`)
+  const officerLines = config.officerAsk.map(entry => {
+    const timeout = Math.min(entry.timeoutMs ?? 60_000, 120_000)
+    return `- ${entry.tool}：Officer 读取范围：${entry.allowedPaths.join('、')}；检查项：${entry.checkItems.join('；')}；` +
+      `技能：${entry.skills.length > 0 ? entry.skills.join('、') : '无'}；审查超时上限：${timeout} 毫秒；仅提供建议，仍需宿主审批卡片由用户批准`
+  })
   const lines = [
     '会话守卫配置预览', `规则来源：${config.source}`,
     ...fallback,
@@ -98,6 +103,11 @@ export function previewConfig(config: GuardConfig, availability?: SandboxAvailab
     '',
     '工作区技能',
     ...(skillLines.length > 0 ? skillLines : ['- 无（未配置 Guard 控制的技能）']),
+    '',
+    '自动 Officer 委托（仅建议）',
+    ...(officerLines.length > 0 ? officerLines : ['- 无（未配置自动 ask→Officer；ask 直接进入宿主审批卡片）']),
+    '- 自动委托只对列出的精确工具名生效，没有通配符；未列出的 ask 不会启动 Officer。Officer 只读取上列路径，这些路径必须落在当前策略允许读取的范围内。',
+    '- Officer 结论只是不可信建议；实际批准、拒绝和执行仍只由宿主审批卡片中的用户决定。',
     '',
     '执行依赖',
     ...(dependencies.length > 0 ? dependencies : ['- 无（未选择可启动进程的工具）']),
@@ -124,6 +134,9 @@ export function previewConfig(config: GuardConfig, availability?: SandboxAvailab
     ]),
     ...(config.externals.length === 0 ? [] : [config.externals.map(entry => [entry.name, entry.mode])]),
     ...(config.skills.length === 0 ? [] : [config.skills.map(entry => [entry.name, entry.mode])]),
+    ...(config.officerAsk.length === 0 ? [] : [config.officerAsk.map(entry => [
+      entry.tool, [...entry.allowedPaths].toSorted(cmp), [...entry.checkItems].toSorted(cmp), [...entry.skills].toSorted(cmp), entry.timeoutMs ?? null,
+    ])]),
   ])
   const digest = createHash('sha256').update(payload ?? '').digest('hex')
   return Object.freeze({ text: lines.join('\n'), digest })

@@ -4,7 +4,7 @@
 
 - 最新版本：`v0.1.1`（Team v0.4.1 兼容版），从 [Guard v0.1.1 Release](https://github.com/ArmourPiercer1/dsh-session-guard/releases/tag/v0.1.1) 下载 `dsh-session-guard-0.1.1.tgz` 与 `SHA256SUMS`。
 - 本地试用版：`v0.1.0`，见 [Guard v0.1.0 Release](https://github.com/ArmourPiercer1/dsh-session-guard/releases/tag/v0.1.0)。
-- Team v0.4.1 起通过公开 `sessionGuard` 服务消费 Guard；Guard 不再内嵌于 Team，Team v0.4.0 的旧附件仍包含旧 Guard。Team 兼容对接见 [dsh-agent-team issue #1096](https://github.com/ArmourPiercer1/dsh-agent-team/issues/1096)。
+- Team v0.4.1 起通过公开 `sessionGuard` 服务消费 Guard；Guard 不再内嵌于 Team，Team v0.4.0 的旧附件仍包含旧 Guard。Team 兼容对接见 [dsh-agent-team issue #1096](https://github.com/ArmourPiercer1/dsh-agent-team/issues/1096)，Team 正式版见 [DSH Agent Team v0.4.1](https://github.com/ArmourPiercer1/dsh-agent-team/releases/tag/v0.4.1)。
 
 v0.1.1 支持 Linux x64、DSH 0.3.0-rc.1、本地执行主机与本地 stdio MCP。许可证按用户决定暂不添加（保留所有权利）。支持范围、已知限制和校验方式见 `docs/p6/release.md` 与 Release 说明。
 

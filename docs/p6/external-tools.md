@@ -28,6 +28,7 @@ externalTools:
 
 - 策略身份只包含外部工具的名称和模式。读取时按 **Agent 可见性**枚举宿主工具（`tools.get(name, agent)`），在预览中展示当前可用性/定义摘要；工具定义摘要不是代码来源证明。可用性/摘要不属于策略身份或预览摘要。
 - 含 `externalTools` 的策略在每一个新激活都必须由人类重新确认，即使工作区已有匹配的信任行。确认时把当时可用定义 pin 到 binding；运行中外部工具晚到、消失或定义变化只让该工具拒绝（定义对象不一致或无绑定时 `guard`/pre-execute 拒绝），不暂停已确认的 native 工具，也不改变它们的可见集合。晚到的 MCP 工具不会自动发布；重新激活并确认后才会进入新的 binding。
+- 同一会话/同一工具的批准卡每 60 秒最多 10 次；第 11 次在出卡前以 `guard approval rate limit reached` 拒绝（fail-closed）。
 - 已授权定义被 pin 到当前 Guard binding；`tools/guard` 和 `tools/pre-execute` 检查定义身份、模式和 ask 批准。`allow` 调用直接通过 Guard 的外部门；`ask` 调用经宿主人类审批，Officer 建议不替代人类批准；`deny` 隐藏并在被直接调用时拒绝。Native 工具仍走原有路径级 Guard 检查。
 - 只读回退不配置外部工具；Guard 未信任/已失效时外部调用仍被拒绝。H-2 热路径不重新扫描外部工具集合：策略探针/缓存键不包含目录观察，外部定义只在激活绑定时处理；因此 MCP 抖动不会让 native 工具每次调用重编译或整会话暂停。
 - 上限：最多 256 个外部工具条目，每个 MCP server 前缀最多 16 个；`skill`、Officer 的 `read_script`/`structured_output` 和 managed 的 `team_*`/`wait_agent` 名称保留给 Guard 自身，不能在 `externalTools` 中覆盖。
@@ -41,7 +42,7 @@ externalTools:
 ## 明确未做
 
 - 工作区技能已由 [skills.md](skills.md) 独立接入；本外部工具段仍不包含技能，`skill` 名称保留给 Guard 自有技能工具。
-- ask 频率限制、按 server/工具的秒级限流、120 秒超时/Officer 同卡并存、更细的外部工具效果展示与远程 session-expiry replay；外部工具总数/每 MCP server 上限已实现并有单元断言。
+- 已实现同一会话/同一工具的批准频率限制：60 秒窗口内最多 10 次，超出时 fail-closed `guard approval rate limit reached`，不打开第 11 张审批卡；按 server/工具更细的秒级限流、120 秒超时/Officer 同卡并存、更细的外部工具效果展示与远程 session-expiry replay 仍待补齐。外部工具总数/每 MCP server 上限已实现并有单元断言。
 - 更细的外部工具效果展示、MCP 重连失败/重连耗尽与工具列表动态变化的完整订阅语义；成功重连与 re-pin 的最小用例见 [reconnect.md](reconnect.md)。非本地执行主机的 external allow/ask 均由 [exec-host.md](exec-host.md) 的 fail-closed 规则拒绝。
 - 受管 Team 预设的外部工具能力；该预设暂时拒绝 `externalTools`。
 

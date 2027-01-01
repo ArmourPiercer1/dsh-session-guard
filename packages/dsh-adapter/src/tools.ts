@@ -21,6 +21,8 @@ import { approvalEffectsFor, approvalSummaryFor } from './approval-input.ts'
 type NativeName = ProgramName | Mutation
 const READ = 'read', WEB = 'web'
 const APPROVAL_WINDOW_MS = 120_000
+const APPROVAL_RATE_WINDOW_MS = 60_000
+const APPROVAL_RATE_LIMIT = 10
 const LOCAL_HOST_ONLY = 'guard requires a local execution host'
 const APPROVAL_EXECUTION_WINDOW_MS = 30 * 60_000
 
@@ -116,6 +118,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
   if (authorizeWeb !== undefined && typeof authorizeWeb !== 'function') throw new Error('invalid web policy')
   const calls = webLifetime(), machines = nativeLifetime(programs)
   const approvals = new ApprovalBroker()
+  const approvalRates = new Map<string, { start: number; count: number }>()
   const approvedCalls = new WeakSet<Execution>()
   const approvedRequests = new WeakMap<Execution, string>()
   const officerApproved = new WeakMap<Execution, string>()
@@ -230,6 +233,21 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
       return { kind: 'ask', need: Object.freeze({ summary, reason, details: JSON.stringify({ summary, policy: decision.reason }), displayReason, effects: effectLabels }) }
     } catch { return { kind: 'deny', reason: `guard approval evaluation failed for ${exec.name}` } }
   }
+  function approvalRateAllowed(lease: Lease, exec: Execution): boolean {
+    const now = Date.now()
+    const key = lease.context.subject.session + '\u0000' + exec.name
+    const bucket = approvalRates.get(key)
+    if (bucket === undefined || now - bucket.start >= APPROVAL_RATE_WINDOW_MS) {
+      approvalRates.set(key, { start: now, count: 1 })
+      if (approvalRates.size > 2048) {
+        for (const [name, entry] of approvalRates) if (now - entry.start >= APPROVAL_RATE_WINDOW_MS) approvalRates.delete(name)
+      }
+      return true
+    }
+    if (bucket.count >= APPROVAL_RATE_LIMIT) return false
+    bucket.count += 1
+    return true
+  }
   async function preExecute(exec: Execution, next: () => Promise<unknown>): Promise<unknown> {
     if (!enabled || closed) return next()
     const lease = leases.get(exec.agent)
@@ -245,6 +263,7 @@ export function createReader(ctx: Host, id: string, product: Product, authorizeW
     if (requirement === undefined) return next()
     if (requirement.kind === 'deny') return { kind: 'deny', reason: requirement.reason }
     const need = requirement.need
+    if (!approvalRateAllowed(lease, exec)) return { kind: 'deny', reason: 'guard approval rate limit reached' }
     const id = randomUUID()
     let officerAttempted = false
     let officerAdvisory: Awaited<ReturnType<NonNullable<Host['askOfficer']>>> | undefined
